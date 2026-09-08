@@ -324,7 +324,38 @@ def local_x_errorgen(num_qubits, rate):
     composed_errorgen = ComposedErrorgen(embedded_errorgens, evotype='stabilizer', state_space=QubitSpace(num_qubits))    
         
     return composed_errorgen
+
+def build_model_uniform(error_rates, pspec, oneQ_gate_names, twoQ_gate_names, meas_err=0, prep_err=0):
+    gate_dictionary = dict()
+
+    def create_gate_object(erates, num_qubits, gate_name):
+        state_space = QubitSpace(num_qubits)
+        lindblad_errorgen = LindbladErrorgen.from_elementary_errorgens(erates,
+                                                                       state_space=state_space,
+                                                                       evotype='stabilizer')
+        perfect_gate = StaticCliffordOp(pspec.gate_unitaries[gate_name], evotype='stabilizer')
+        exp_errorgen = ExpErrorgenOp(lindblad_errorgen)
+        gate_mm = ComposedOp([perfect_gate, exp_errorgen])
+        return gate_mm
     
+    for i, gate_name in enumerate(oneQ_gate_names):         
+        gate_dictionary[gate_name] = create_gate_object(error_rates[gate_name], 1, gate_name)
+
+    for i, gate_name in enumerate(twoQ_gate_names):
+        gate_dictionary[gate_name] = create_gate_object(error_rates[gate_name], 2, gate_name)
+    
+    nqs = pspec.num_qubits
+
+    povm_errorgen = LindbladErrorgen.from_elementary_errorgens({('S', 'X'): meas_err}, state_space=QubitSpace(1), evotype='stabilizer')
+
+    povm_layers = {Label('Mdefault'): ComposedPOVM(ExpErrorgenOp(povm_errorgen), ComputationalBasisPOVM(1, evotype='stabilizer', state_space=QubitSpace(1)))}
+    
+    prep_errorgen = local_x_errorgen(nqs, prep_err) 
+
+    prep_layers = {Label('rho0'): ComposedState(ComputationalBasisState(zvals = ['0']*nqs, evotype='stabilizer'), ExpErrorgenOp(prep_errorgen))}
+
+    model = LocalNoiseModel(pspec, gate_dictionary, prep_layers, povm_layers, evotype='stabilizer')
+    return model    
 
 def build_model(error_rates, pspec, oneQ_gate_names, twoQ_gate_names, meas_err=0, prep_err=0):
     gate_dictionary = dict()
