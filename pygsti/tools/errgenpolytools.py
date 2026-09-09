@@ -398,7 +398,8 @@ def construct_polynomial_parameter_vector_from_propagator(error_propagator: _Err
 
 def magnus_symbolic_polynomial(errorgen_transform_maps: list[dict[tuple[_LSE, int], tuple[_LSE, complex]]], 
                                errorgen_to_var_map: dict[tuple[_LSE, int], int], 
-                               magnus_order: int=1) -> dict[_LSE, _Polynomial]:
+                               magnus_order: int=1,
+                               allow_one_to_many: bool=False) -> dict[_LSE, _Polynomial]:
     """
     Function for computing the symbolic magnus approximation for the effective end-or-circuit error generator.
     
@@ -428,17 +429,38 @@ def magnus_symbolic_polynomial(errorgen_transform_maps: list[dict[tuple[_LSE, in
     #start off with the first-order magnus case.
     #initialize a dictionary with all of the keys that may appear in the first order magnus expansion
     #values initialized with empty lists to accumulate contributions.
-      
-    output_errgen_iterables = [transform_map.values() for transform_map in errorgen_transform_maps]
-    first_order_magnus_var_dict = {output_errgen_tup[0]: [] for output_errgen_tup in chain(*output_errgen_iterables)}
-    first_order_magnus_coeff_dict = {key: [] for key in first_order_magnus_var_dict}
 
-    #loop through each key of errorgen_transform_map, use the value to index into current_combined_coeff_lbls
-    #and append the key's label and the phase value from the transformed value.
-    for transform_map in errorgen_transform_maps:
-        for key, val in transform_map.items():
-            first_order_magnus_var_dict[val[0]].append((errorgen_to_var_map[key],))
-            first_order_magnus_coeff_dict[val[0]].append(val[1])
+    #the challenge is that transform_map.values() may now contain lists. 
+    if  allow_one_to_many:
+        output_errgen_iterables = [transform_map.values() for transform_map in errorgen_transform_maps]
+        # Each value is a list of tuples, so we flatten across both transform maps and value lists.
+        first_order_magnus_var_dict = {output_errgen_tup[0]: [] for output_errgen_tup in chain.from_iterable(chain.from_iterable(output_errgen_iterables))}
+
+        first_order_magnus_coeff_dict = {key: [] for key in first_order_magnus_var_dict}
+
+        # Loop through each key of errorgen_transform_map.
+        # Each value is now a list of transformed-output tuples.
+        for transform_map in errorgen_transform_maps:
+            for key, val_list in transform_map.items():
+                for val in val_list:
+                    first_order_magnus_var_dict[val[0]].append(
+                        (errorgen_to_var_map[key],)
+                    )
+                    first_order_magnus_coeff_dict[val[0]].append(
+                        val[1]
+                    )
+
+    else: 
+        output_errgen_iterables = [transform_map.values() for transform_map in errorgen_transform_maps]
+        first_order_magnus_var_dict = {output_errgen_tup[0]: [] for output_errgen_tup in chain(*output_errgen_iterables)}
+        first_order_magnus_coeff_dict = {key: [] for key in first_order_magnus_var_dict} 
+
+        #loop through each key of errorgen_transform_map, use the value to index into current_combined_coeff_lbls
+        #and append the key's label and the phase value from the transformed value.
+        for transform_map in errorgen_transform_maps:
+            for key, val in transform_map.items():
+                first_order_magnus_var_dict[val[0]].append((errorgen_to_var_map[key],))
+                first_order_magnus_coeff_dict[val[0]].append(val[1])
 
     #for each output error generator construct the corresponding polynomials.
     first_order_magnus_dict = dict()
