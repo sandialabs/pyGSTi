@@ -112,14 +112,17 @@ def pygsti_c_to_stim_str(pyg_c, include_measurement=True):
     gatenames_to_stim['Gt'] = 'T'
     gatenames_to_stim['Gtdag'] = 'T_DAG'
     gatenames_to_stim['Gc10'] = 'C_XYZ'
+    gatenames_to_stim['Gc17'] = 'H_XY'
+    gatenames_to_stim['Gc22'] = 'H_YZ'
     
     qs = [str(q) for q in pyg_c.line_labels]
-    stim_cstr= 'I '+' '.join(q for q in qs)+'\n'
+    stim_cstr= 'I '+' '.join(q for q in qs)+'\nTICK\n'
     for gate in pyg_c:
         #assume serialized
         stim_name = gatenames_to_stim[gate.name]
         stim_qs = ' '.join([str(q) for q in list(gate.qubits)])
         stim_cstr += (gatenames_to_stim[gate.name]+' '+' '.join([str(q) for q in list(gate.qubits)])+'\n')
+        stim_cstr += 'TICK\n'
     #add measurement of all qubits
     if include_measurement:
         stim_cstr += ('M '+' '.join(qs))
@@ -253,7 +256,7 @@ def pygsti_c_to_stim(pyg_c, include_measurement=True):
     gatenames_to_stim['Gc10'] = 'C_XYZ'
     
     qs = [str(q) for q in pyg_c.line_labels]
-    stim_cstr= 'I '+' '.join(q for q in qs)+'\n'
+    stim_cstr= 'I '+' '.join(q for q in qs)+'\nTICK\n'
     for gate in pyg_c:
         #assume serialized
         stim_name = gatenames_to_stim[gate.name]
@@ -447,7 +450,9 @@ def stim_to_pygsti_circuit(circuit, qubit_labels, qubit_relabelling_dict=None, s
                     'Z': 'Gzpi',
                     'Y': 'Gypi', 
                     'X':'Gxpi',
-                   'I':'Gi'}
+                   'I':'Gi',
+                   'H_XY':'Gc17',
+                   'H_YZ':'Gc22'}
         pygsti_name = gate_dict[gatename]
         return '[' + ''.join([f'[{pygsti_name}:'+str(current_qubit_mapping[int(s)])+']' for s in stim_layer_string.split(' ')[1:]]) + ']'
 
@@ -488,7 +493,7 @@ def stim_to_pygsti_circuit(circuit, qubit_labels, qubit_relabelling_dict=None, s
     gates_happened = False
     for line in cstr.split('\n'):
         #check if gate layer
-        if 'T' in line.split(' ') or 'T_DAG' in line.split(' ') or 'H' in line.split(' ') or 'SQRT_Y' in line.split(' ') or 'SQRT_X' in line.split(' ') or 'SQRT_Y_DAG' in line.split(' ') or 'Z' in line.split(' ') or 'X' in line.split(' ') or 'Y' in line.split(' ')  or 'SQRT_X_DAG' in line.split(' ') or 'I' in line.split(' ') or 'C_XYZ' in line.split(' '):
+        if 'T' in line.split(' ') or 'T_DAG' in line.split(' ') or 'H' in line.split(' ') or 'SQRT_Y' in line.split(' ') or 'SQRT_X' in line.split(' ') or 'SQRT_Y_DAG' in line.split(' ') or 'Z' in line.split(' ') or 'X' in line.split(' ') or 'Y' in line.split(' ')  or 'SQRT_X_DAG' in line.split(' ') or 'I' in line.split(' ') or 'C_XYZ' in line.split(' ') or 'H_XY' in line.split(' ') or 'H_YZ' in line.split(' '):
             gatename = line.split(' ')[0]
             gate_layers.append(convert_1q_layer(gatename, line, current_qubit_mapping))
             gates_happened = True

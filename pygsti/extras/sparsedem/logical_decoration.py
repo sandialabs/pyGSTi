@@ -34,6 +34,8 @@ import stim
 from .io import dem_to_dict, dem_from_str
 from .utils import pack_detector_samples
 
+from typing import Sequence, Any, List, Optional
+
 try:
     import pymatching as _pymatching
 except ImportError:  # pragma: no cover - exercised only without pymatching
@@ -102,6 +104,9 @@ def dem_to_check_matrix(dem, num_detectors=None):
             low = mm & -mm
             H[low.bit_length() - 1, j] = 1
             mm ^= low
+    # if aggregate_events:
+    #     #TODO aggregate any events that are time-translations from the same repeat block
+    #     #this would amount to removing extra copies of things in the repeat block
     return H, probs, masks
 
 
@@ -711,6 +716,7 @@ def assign_logical_flags(
     seed=None,
     row_order=None,
     refine=True,
+    condense=False
 ):
     """
     Decorate a learned DEM with logical-flip flags inferred from shot data.
@@ -816,10 +822,20 @@ def assign_logical_flags(
         tesseract_decoder, _ = build_tesseract_decoder(
             dem, num_detectors=num_detectors
         )
+        #print(dem.num_errors)
         B = tesseract_decoder.decode_event_indicators(detector_samples)
     else:
         raise ValueError("decoder must be 'pymatching' or 'tesseract'.")
 
+    #TODO for DEMs with repeat blocks: I need to change the system we are solving. 
+    #Y stays the same because it's just the observed logical outcomes
+    #B says which events have been selected. I need to aggregate same events. 
+    if condense:
+        print(type(kept), type(kept[0]), len(kept), B.shape, dem.num_detectors)
+        B = condense_repeated_dem_events(B, dem)
+        if decoder=='tesseract':
+            kept = masks[:B.shape[0]] #TODO make this more robust. This is all of the events in the DEM
+            print(type(kept), type(kept[0]), len(kept), B.shape)
     L_kept, residual_fraction, diagnostics = solve_gf2_robust(
         B,
         Y,
@@ -830,9 +846,13 @@ def assign_logical_flags(
         refine=refine,
     )
 
-    flags = np.zeros(len(masks), dtype=np.uint8)
-    flags[kept] = L_kept
-    decoded_masks = masks[kept]
+    flags = np.zeros(B.shape[0], dtype=np.uint8)#np.zeros(len(masks), dtype=np.uint8)
+    if decoder=="tesseract":
+        flags = L_kept
+        decoded_masks = np.array(range(B.shape[0]))
+    else:
+        flags[kept] = L_kept
+        decoded_masks = masks[kept]
     diagnostics["decoder"] = decoder
     diagnostics["masks"] = masks
     diagnostics["decoded_masks"] = decoded_masks
@@ -844,5 +864,150 @@ def assign_logical_flags(
     )
     diagnostics["event_indicator_matrix"] = B
 
+    if condense:
+        return flags, residual_fraction, diagnostics
     decorated_dem = decorate_dem_with_logical_flags(dem, flags)
     return decorated_dem, flags, residual_fraction, diagnostics
+
+
+def condense_repeated_dem_events(
+    values_matrix: Sequence[Sequence[int]],
+    dem: stim.DetectorErrorModel,
+    repeat_index: int = 0,
+) -> np.ndarray:
+    """
+    Condense repeated-block event values for each row of a 2D input matrix.
+
+    Assumes `dem` has a top-level repeat block, e.g.
+
+        init
+        shift_detectors ...
+        repeat k {
+            block
+            shift_detectors ...
+        }
+        final
+
+    Each row of `values_matrix` should correspond to the fully-expanded event list:
+
+        init events,
+        block events from repetition 0,
+        block events from repetition 1,
+        ...
+        block events from repetition k-1,
+        final events.
+
+    The output has one row per input row, with repeated block events summed
+    position-wise across repetitions.
+
+    Parameters
+    ----------
+    values_matrix:
+        2D array-like object. Each row is an event-value vector for the expanded DEM.
+
+    dem:
+        The larger constructed `stim.DetectorErrorModel`.
+
+    repeat_index:
+        Which top-level repeat block to condense if there are multiple top-level
+        repeat blocks. Defaults to 0.
+
+    Returns
+    -------
+    condensed_matrix:
+        A NumPy array with shape
+
+            (num_rows, n_before + n_block + n_after)
+
+        where `n_block` is the number of error events in one repeat-body.
+    """
+    values_matrix = np.asarray(values_matrix)
+
+    if values_matrix.ndim != 2:
+        raise ValueError(
+            f"Expected a 2D array-like input, but got array with "
+            f"shape {values_matrix.shape}."
+        )
+
+    instructions = list(dem)
+
+    repeat_positions = [
+        i for i, inst in enumerate(instructions)
+        if isinstance(inst, stim.DemRepeatBlock)
+    ]
+
+    if not repeat_positions:
+        raise ValueError("The DEM contains no top-level repeat block.")
+
+    if repeat_index < 0 or repeat_index >= len(repeat_positions):
+        raise ValueError(
+            f"repeat_index={repeat_index} is invalid. "
+            f"The DEM has {len(repeat_positions)} top-level repeat block(s)."
+        )
+
+    repeat_pos = repeat_positions[repeat_index]
+    repeat_block = instructions[repeat_pos]
+
+    k = repeat_block.repeat_count +  1
+    repeat_body = repeat_block.body_copy()
+
+    def num_errors_in_instruction(inst) -> int:
+        """
+        Count expanded error events contributed by a DEM item.
+        """
+        if isinstance(inst, stim.DemRepeatBlock):
+            return inst.repeat_count * inst.body_copy().num_errors
+
+        if inst.type == "error":
+            return 1
+
+        return 0
+
+    n_before = sum(
+        num_errors_in_instruction(inst)
+        for inst in instructions[:repeat_pos]
+    )
+
+    n_block = repeat_body.num_errors
+
+    n_after = sum(
+        num_errors_in_instruction(inst)
+        for inst in instructions[repeat_pos + 1:] 
+    ) - n_block
+
+    expected_num_cols = n_before + k * n_block + n_after
+
+    if values_matrix.shape[1] != expected_num_cols:
+        raise ValueError(
+            f"Expected values_matrix to have {expected_num_cols} columns, "
+            f"but got shape {values_matrix.shape}. "
+            f"Inferred n_before={n_before}, n_block={n_block}, "
+            f"k={k}, n_after={n_after}."
+        )
+
+    num_rows = values_matrix.shape[0]
+
+    # Events before the repeat block are copied unchanged.
+    before = values_matrix[:, :n_before]
+
+    # Events inside the repeat block are summed position-wise across repetitions.
+    block_start = n_before
+    block_end = n_before + k * n_block
+
+    repeated_block_values = values_matrix[:, block_start:block_end]
+
+    block_sums = repeated_block_values.reshape(
+        num_rows,
+        k,
+        n_block,
+    ).sum(axis=1)
+
+    # Events after the repeat block are copied unchanged.
+    after = values_matrix[:, block_end:]
+
+    condensed_matrix = np.concatenate(
+        [before, block_sums, after],
+        axis=1,
+    )
+
+    return condensed_matrix
