@@ -111,13 +111,22 @@ def alpha_pauli(errorgen, sim, pauli):
                     ABP = pauli_product(A*B, pauli)
                     expectation = ABP[0]*sim.peek_observable_expectation(ABP[1])
                     return np.real_if_close(1j*4*expectation)
+    elif errgen_type == 'Ad':
+        # Tr(P A'_{A,B}[rho]) = i(<B P A> - <A P B>)
+        A = basis_element_labels[0]
+        B = basis_element_labels[1]
+        APB = pauli_product(A*pauli, B)
+        BPA = pauli_product(B*pauli, A)
+        expectation = 1j*(BPA[0]*sim.peek_observable_expectation(BPA[1])
+                          - APB[0]*sim.peek_observable_expectation(APB[1]))
+        return np.real_if_close(expectation)
     else: #errgen_type == 'Cd': 
         A = basis_element_labels[0]
         B = basis_element_labels[1]
         APB = pauli_product(A*pauli, B)
         BPA = pauli_product(B*pauli, A)
         expectation = APB[0]*sim.peek_observable_expectation(APB[1])+BPA[0]*sim.peek_observable_expectation(BPA[1])
-        return _real_if_close(expectation) 
+        return np.real_if_close(expectation) 
 
 def up_to_kbits(n, k):
     result = []
@@ -328,23 +337,30 @@ def sort_terms_by_effect(terms, detectors, sim=None, show_progress=False):
     sorted_terms = defaultdict(list)
     for j,eeg in enumerate(terms):
         dets_fired = []
-        #print(eeg[0])
         if show_progress:
             if j%100==0:
                 print(j)
+        mixed_commutation = False
         for i, det_pauli in enumerate(detectors):
             P = eeg.basis_element_labels[0]
             if eeg.errorgen_type != 'Cd' and eeg.errorgen_type != 'Ad':
                 if not P.commutes(det_pauli): 
                     dets_fired.append('1')
                 else: dets_fired.append('0')
-            elif eeg.errorgen_type=='Cd':
+            else:  # dual generators 'Cd' (C') and 'Ad' (A')
+                # Refined rule (conditional_errorgen_derivations.tex, Sec. 3.3):
+                # a detector flips only if it anticommutes with both indices.
+                # If any detector commutes with exactly one index, the projected
+                # term vanishes in every outcome branch, so it flips nothing.
                 Q = eeg.basis_element_labels[1]
-                if P.commutes(Q) and P.commutes(det_pauli)==Q.commutes(det_pauli):
-                    dets_fired.append('1')
-                else: dets_fired.append('0')
+                com_P = P.commutes(det_pauli)
+                if com_P != Q.commutes(det_pauli):
+                    mixed_commutation = True
+                    break
+                dets_fired.append('0' if com_P else '1')
+        if mixed_commutation:
+            dets_fired = ['0']*len(detectors)
         det_string = ''.join(dets_fired) 
-        #print(eeg[0], det_string)
         sorted_terms[det_string].append(eeg)
 
     return dict(sorted_terms)

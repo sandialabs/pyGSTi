@@ -103,6 +103,8 @@ def pygsti_c_to_stim_str(pyg_c, include_measurement=True):
     gatenames_to_stim['Gxpi'] = 'X'
     gatenames_to_stim['Gypi2'] = 'SQRT_Y'
     gatenames_to_stim['Gympi2'] = 'SQRT_Y_DAG'
+    gatenames_to_stim['Gzpi2'] = 'SQRT_Z'
+    gatenames_to_stim['Gzmpi2'] = 'SQRT_Z_DAG'
     gatenames_to_stim['Gcnot'] = 'CX'
     gatenames_to_stim['Gh'] = 'H'
     gatenames_to_stim['Gcphase'] = 'CZ'
@@ -248,12 +250,17 @@ def pygsti_c_to_stim(pyg_c, include_measurement=True):
     gatenames_to_stim['Gxpi'] = 'X'
     gatenames_to_stim['Gypi2'] = 'SQRT_Y'
     gatenames_to_stim['Gympi2'] = 'SQRT_Y_DAG'
+    gatenames_to_stim['Gzpi2'] = 'SQRT_Z'
+    gatenames_to_stim['Gzmpi2'] = 'SQRT_Z_DAG'
     gatenames_to_stim['Gcnot'] = 'CX'
     gatenames_to_stim['Gcphase'] = 'CZ'
     gatenames_to_stim['Gxpi2'] = 'SQRT_X'
     gatenames_to_stim['Gxmpi2'] = 'SQRT_X_DAG'
     gatenames_to_stim['Gi'] = 'I'
     gatenames_to_stim['Gc10'] = 'C_XYZ'
+    gatenames_to_stim['Gtdag'] = 'T_DAG'
+    gatenames_to_stim['Gzpi2'] = 'S'
+    gatenames_to_stim['Gzmpi2'] = 'S_DAG'
     
     qs = [str(q) for q in pyg_c.line_labels]
     stim_cstr= 'I '+' '.join(q for q in qs)+'\nTICK\n'
@@ -452,7 +459,11 @@ def stim_to_pygsti_circuit(circuit, qubit_labels, qubit_relabelling_dict=None, s
                     'X':'Gxpi',
                    'I':'Gi',
                    'H_XY':'Gc17',
-                   'H_YZ':'Gc22'}
+                   'H_YZ':'Gc22',
+                    'T_DAG': 'Gtdag',
+                    'S': 'Gzpi2',
+                    'S_DAG': 'Gzmpi2',
+                    'Z': 'Gzpi'}
         pygsti_name = gate_dict[gatename]
         return '[' + ''.join([f'[{pygsti_name}:'+str(current_qubit_mapping[int(s)])+']' for s in stim_layer_string.split(' ')[1:]]) + ']'
 
@@ -493,7 +504,7 @@ def stim_to_pygsti_circuit(circuit, qubit_labels, qubit_relabelling_dict=None, s
     gates_happened = False
     for line in cstr.split('\n'):
         #check if gate layer
-        if 'T' in line.split(' ') or 'T_DAG' in line.split(' ') or 'H' in line.split(' ') or 'SQRT_Y' in line.split(' ') or 'SQRT_X' in line.split(' ') or 'SQRT_Y_DAG' in line.split(' ') or 'Z' in line.split(' ') or 'X' in line.split(' ') or 'Y' in line.split(' ')  or 'SQRT_X_DAG' in line.split(' ') or 'I' in line.split(' ') or 'C_XYZ' in line.split(' ') or 'H_XY' in line.split(' ') or 'H_YZ' in line.split(' '):
+        if 'S' in line.split(' ') or 'S_DAG' in line.split(' ') or 'T' in line.split(' ') or 'T_DAG' in line.split(' ') or 'H' in line.split(' ') or 'SQRT_Y' in line.split(' ') or 'SQRT_X' in line.split(' ') or 'SQRT_Y_DAG' in line.split(' ') or 'Z' in line.split(' ') or 'X' in line.split(' ') or 'Y' in line.split(' ')  or 'SQRT_X_DAG' in line.split(' ') or 'I' in line.split(' ') or 'C_XYZ' in line.split(' ') or 'H_XY' in line.split(' ') or 'H_YZ' in line.split(' '):
             gatename = line.split(' ')[0]
             gate_layers.append(convert_1q_layer(gatename, line, current_qubit_mapping))
             gates_happened = True
@@ -568,7 +579,7 @@ def stim_to_pygsti_circuit(circuit, qubit_labels, qubit_relabelling_dict=None, s
                             targ = len(measurements) - 1 * rel_meas
                             observable_detectors[j].append(targ)          
         
-        elif 'TICK' in line.split(' ') or 'QUBIT_COORDS' or 'SHIFT_COORDS' in line.split(' '):
+        elif line.split(' ')[0] in ('TICK', 'QUBIT_COORDS') or line.startswith('SHIFT_COORDS'):
             pass
         else:
             print(f'instruction not found for {line}') #IF THIS COMES UP, MAYBE BE CONCERNED
