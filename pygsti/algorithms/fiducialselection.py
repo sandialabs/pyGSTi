@@ -969,12 +969,13 @@ def compute_composite_fiducial_score(model, fid_list, prep_or_meas, score_func='
     #add the gate penalties.
     if gate_penalty is not None:
         for gate, penalty_value in gate_penalty.items():
-            #loop through each ckt in the fiducial list.
             for fiducial in fid_list:
-                #alternative approach using the string 
-                #representation of the ckt.
-                num_gate_instances= fiducial.str.count(gate)
-                nonzero_score+= num_gate_instances*penalty_value
+                num_gate_instances = sum(
+                    1 for i in range(fiducial.num_layers)
+                    for comp in fiducial.layer_label(i).components
+                    if comp.name == gate or str(comp) == gate
+                )
+                nonzero_score += num_gate_instances * penalty_value
                 
     score = _scoring.CompositeScore(-N_nonzero, nonzero_score, N_nonzero)
 
@@ -1893,12 +1894,13 @@ def add_penalties_greedy(unpenalized_score, fid_list, l1_penalty=0, op_penalty=0
     #add the gate penalties.
     if gate_penalty is not None:
         for gate, penalty_value in gate_penalty.items():
-            #loop through each ckt in the fiducial list.
             for fiducial in fid_list:
-                #alternative approach using the string 
-                #representation of the ckt.
-                num_gate_instances= fiducial.str.count(gate)
-                penalized_score+= num_gate_instances*penalty_value
+                num_gate_instances = sum(
+                    1 for i in range(fiducial.num_layers)
+                    for comp in fiducial.layer_label(i).components
+                    if comp.name == gate or str(comp) == gate
+                )
+                penalized_score += num_gate_instances * penalty_value
     
     return penalized_score
     

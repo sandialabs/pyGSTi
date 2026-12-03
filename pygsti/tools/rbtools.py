@@ -139,11 +139,12 @@ def marginalized_success_counts(dsrow, circ, target, qubits):
         return 0
     else:
         # The rows of the circuit that we are interested in
-        indices = [circ.line_labels.index(q) for q in qubits]
+        qubits_str = tuple(str(q) for q in qubits)
+        indices = [circ.line_labels.index(q) for q in qubits_str]
         # The ordering of this must be the same as what we compare it to.
         margtarget = ''.join([target[i] for i in indices])
 
-        if qubits == circ.line_labels:
+        if qubits_str == circ.line_labels:
             try:
                 return dsrow.counts[target]
             except:
@@ -205,7 +206,7 @@ def marginalized_hamming_distance_counts(dsrow, circ, target, qubits):
         hamming_distance_counts = [0 for i in range(len(qubits) + 1)]
     else:
         # The rows of the circuit that we are interested in
-        indices = [circ.line_labels.index(q) for q in qubits]
+        indices = [circ.line_labels.index(str(q)) for q in qubits]
         # The ordering of this must be the same as what we compare it to.
         margtarget = ''.join([target[i] for i in indices])
 

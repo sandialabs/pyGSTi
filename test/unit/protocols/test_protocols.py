@@ -138,19 +138,21 @@ class ExperimentDesignTester(BaseCase):
         for edesign in edesigns:
             print("Testing edesign of type: ", str(type(edesign)))
             orig_qubits = edesign.qubit_labels
+            orig_qubits_str = tuple(str(q) for q in orig_qubits)
             for c in edesign.all_circuits_needing_data:
-                self.assertTrue(set(c.line_labels).issubset(orig_qubits))
+                self.assertTrue(set(c.line_labels).issubset(orig_qubits_str))
 
-            if orig_qubits == (0,):
-                mapper = {0: 4}; mapped_qubits = (4,)
-            if orig_qubits == (1,):
-                mapper = {1: 5}; mapped_qubits = (5,)
-            if orig_qubits == (0,1):
-                mapper = {0:4, 1: 5}; mapped_qubits = (4,5)
+            if orig_qubits_str == ('0',):
+                mapper = {orig_qubits[0]: 4}; mapped_qubits = (4,)
+            elif orig_qubits_str == ('1',):
+                mapper = {orig_qubits[0]: 5}; mapped_qubits = (5,)
+            elif orig_qubits_str == ('0', '1'):
+                mapper = {orig_qubits[0]: 4, orig_qubits[1]: 5}; mapped_qubits = (4, 5)
             mapped_edesign = edesign.map_qubit_labels(mapper)
             self.assertEqual(mapped_edesign.qubit_labels, mapped_qubits)
+            mapped_qubits_str = tuple(str(q) for q in mapped_qubits)
             for c in mapped_edesign.all_circuits_needing_data:
-                self.assertTrue(set(c.line_labels).issubset(mapped_qubits))
+                self.assertTrue(set(c.line_labels).issubset(mapped_qubits_str))
 
     @with_temp_path
     def test_serialization(self, root_path):

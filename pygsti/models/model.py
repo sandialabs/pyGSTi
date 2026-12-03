@@ -2141,6 +2141,17 @@ class OpModel(Model):
         else:
             return None
 
+    def _match_sslbls_to_state_space(self, sslbls):
+        """Map string line labels from Circuit to the model's state-space label types when unambiguous."""
+        from pygsti.circuits.circuitparser.constants import POVM_TARGET_DEFER
+        if sslbls is None or sslbls == (POVM_TARGET_DEFER,):
+            return sslbls
+        if self.state_space.num_tensor_product_blocks != 1:
+            return sslbls
+        block_labels = self.state_space.tensor_product_block_labels(0)
+        str_to_lbl = {str(q): q for q in block_labels}
+        return tuple(q if q in block_labels else str_to_lbl.get(str(q), q) for q in sslbls)
+
     def _default_primitive_povm_layer_lbl(self, sslbls):
         """
         Gets the default POVM label.
@@ -2157,8 +2168,10 @@ class OpModel(Model):
         -------
         Label or None
         """
+        from pygsti.circuits.circuitparser.constants import POVM_TARGET_DEFER
+        matched_sslbls = self._match_sslbls_to_state_space(sslbls)
         if len(self._primitive_povm_label_dict) == 1 and \
-           (sslbls is None or sslbls == ('*',) or self._sslbls_within_single_block(sslbls)):
+           (matched_sslbls is None or matched_sslbls == (POVM_TARGET_DEFER,) or self._sslbls_within_single_block(matched_sslbls)):
             return next(iter(self._primitive_povm_label_dict.keys()))
         else:
             return None
@@ -2173,7 +2186,8 @@ class OpModel(Model):
         if self.state_space.num_tensor_product_blocks != 1:
             return False
         block_labels = self.state_space.tensor_product_block_labels(0)
-        return len(sslbls) > 0 and set(sslbls).issubset(block_labels)
+        matched = self._match_sslbls_to_state_space(sslbls)
+        return len(matched) > 0 and set(matched).issubset(block_labels)
 
     def _has_primitive_preps(self):
         """

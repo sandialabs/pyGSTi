@@ -74,6 +74,16 @@ def op_from_factories(factory_dict: dict[_Lbl, OpFactory], lbl: _Lbl) -> _Linear
         return factory_dict[lbl_name].create_simplified_op(args=lbl_args, sslbls=lbl.sslbls)
         # E.g. an EmbeddingOpFactory
 
+    if len(factory_dict) == 0:
+        raise KeyError(
+            "Cannot create operator for label `%s`: the model defines no operation factories "
+            "(if this is an idle or custom gate, declare it in the processor spec / model)." % str(lbl)
+        )
+    if lbl.name in ('Gi', 'Gidle', 'I', '()', '{}', ''):
+        raise KeyError(
+            "Cannot create operator for idle label `%s`: no matching idle operation or factory "
+            "is declared in the model (declare the idle gate in the processor spec / model)." % str(lbl)
+        )
     extra = ". Maybe you forgot the args?" if not lbl_args else ""
     raise KeyError("Cannot create operator for label `%s` from factories%s" % (str(lbl), extra))
 

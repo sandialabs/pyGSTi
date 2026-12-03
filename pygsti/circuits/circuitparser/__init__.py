@@ -13,20 +13,22 @@ Encapsulates a text parser for reading GST input files.
 **Grammar**
 
 expop   :: '^'
-multop  :: '*'
+multop  :: '⋅' | '*'  ('*' deprecated when not preceded by ':')
+defer   :: '*'        (POVM_TARGET_DEFER; valid after ':' on POVMs and inside '@(*)')
 integer :: '0'..'9'+
-real    :: ['+'|'-'] integer [ '.' integer [ 'e' ['+'|'-'] integer ] ]
+real    :: ['+'|'-'] integer [ '.' integer ] [ 'e' ['+'|'-'] integer ]
 reflbl  :: (alpha | digit | '_')+
 
 nop       :: '{}'
-opname    :: 'G' [ lowercase | digit | '_' ]+
-instrmtnm :: 'I' [ lowercase | digit | '_' ]+
-povmnm    :: 'M' [ lowercase | digit | '_' ]+
-prepnm    :: 'rho' [ lowercase | digit | '_' ]+
-gate      :: opname [':' integer ]*
-instrmt   :: instrmt [':' integer ]*
-povm      :: povmnm [':' integer ]*
-prep      :: prepnm [':' integer ]*
+opname    :: 'G' [ lowercase | digit | '_' ]*
+instrmtnm :: 'I' [ lowercase | digit | '_' ]*
+povmnm    :: 'M' [ lowercase | digit | '_' ]*
+prepnm    :: 'rho' [ lowercase | digit | '_' ]*
+target    :: integer | (['Q'|'T'|'L'|'A'|'D'] [ lowercase | digit | '_' ]+)
+gate      :: opname [';' arg]* [':' target ]* ['!' real]
+instrmt   :: instrmtnm [';' arg]* [':' target ]* ['!' real]
+povm      :: povmnm [';' arg]* (':' defer | [':' target ]*) ['!' real]
+prep      :: prepnm [';' arg]* [':' target ]* ['!' real]
 strref    :: 'S' '<' reflbl '>'
 slcref    :: strref [ '[' integer ':' integer ']' ]
 subcircuit:: '[' layer ']' | '(' string ')'
@@ -37,7 +39,11 @@ expdstr   :: expable [ expop integer ]*
 string    :: expdstr [ [ multop ] expdstr ]*
 pstring   :: [ prep ] string
 ppstring  :: pstring [ povm ]
+suffix    :: '@' '(' (defer | target [',' target]*) ')' [ '@' occurrence ]
+circuit   :: ppstring [ suffix ]
 """
+
+from .constants import POVM_TARGET_DEFER
 
 warn_msg = """
 An optimized Cython-based implementation of `{module}` is available as

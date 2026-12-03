@@ -371,9 +371,9 @@ class CircuitSplittingTester(BaseCase):
         qubit_to_lane, lane_to_qubits = compute_qubit_lane_mappings_for_circuit(c_interleaved)
 
         # Confirm the lane structure is interleaved.
-        # Lane 0 should be {0, 2} and Lane 1 should be {1}.
-        self.assertEqual(lane_to_qubits[0], {0, 2})
-        self.assertEqual(lane_to_qubits[1], {1})
+        # Lane 0 should be {'0', '2'} and Lane 1 should be {'1'}.
+        self.assertEqual(lane_to_qubits[0], {'0', '2'})
+        self.assertEqual(lane_to_qubits[1], {'1'})
 
         # Compute the subcircuits.
         sub_cirs = split_into_tensor_lanes(c_interleaved, qubit_to_lane, lane_to_qubits, cache_lanes_in_circuit=False)
@@ -395,9 +395,9 @@ class CircuitSplittingTester(BaseCase):
         qubit_to_lane, lane_to_qubits = compute_qubit_lane_mappings_for_circuit(c_contiguous)
 
         # Confirm the lane structure is contiguous.
-        # Lane 0 should be {0, 1} and Lane 1 should be {2}.
-        self.assertEqual(lane_to_qubits[0], {0, 1})
-        self.assertEqual(lane_to_qubits[1], {2})
+        # Lane 0 should be {'0', '1'} and Lane 1 should be {'2'}.
+        self.assertEqual(lane_to_qubits[0], {'0', '1'})
+        self.assertEqual(lane_to_qubits[1], {'2'})
 
         # Compute the subcircuits.
         sub_cirs = split_into_tensor_lanes(c_contiguous, qubit_to_lane, lane_to_qubits, cache_lanes_in_circuit=False)
@@ -422,9 +422,9 @@ class CircuitSplittingTester(BaseCase):
 
         qubit_to_lane, lane_to_qubits = compute_qubit_lane_mappings_for_circuit(c_deep)
 
-        self.assertEqual(lane_to_qubits[0], {0, 3})
-        self.assertEqual(lane_to_qubits[1], {1})
-        self.assertEqual(lane_to_qubits[2], {2})
+        self.assertEqual(lane_to_qubits[0], {'0', '3'})
+        self.assertEqual(lane_to_qubits[1], {'1'})
+        self.assertEqual(lane_to_qubits[2], {'2'})
 
         sub_cirs = split_into_tensor_lanes(c_deep, qubit_to_lane, lane_to_qubits, cache_lanes_in_circuit=False)
 

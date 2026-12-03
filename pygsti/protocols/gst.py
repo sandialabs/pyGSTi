@@ -174,7 +174,8 @@ class GateSetTomographyDesign(_proto.CircuitListsDesign, HasProcessorSpec):
                                  f"this design's qubits {new}.")
             selected = set(selection.circuits)
             if any(k != v for k, v in label_map.items()):
-                selected = {c.map_state_space_labels(lambda q: label_map.get(q, q)) for c in selected}
+                str_label_map = {str(k): v for k, v in label_map.items()}
+                selected = {c.map_state_space_labels(lambda q: str_label_map.get(str(q), q)) for c in selected}
             missing = [c for c in self.all_circuits_needing_data if c not in selected]
             if missing:
                 raise ValueError(

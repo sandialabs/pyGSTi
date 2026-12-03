@@ -214,7 +214,7 @@ def end_of_circuit_errorgen(pyg_circuit, model, virtual_to_physical=None):
     given_map = virtual_to_physical is not None
     if virtual_to_physical is None:
         virtual_to_physical = list(range(len(pyg_circuit.line_labels)))
-        if list(pyg_circuit.line_labels) != virtual_to_physical:
+        if list(pyg_circuit.line_labels) != [str(i) for i in virtual_to_physical]:
             raise ValueError('Without virtual_to_physical, the circuit\'s line labels must be 0..n-1, not '
                              f'{list(pyg_circuit.line_labels)}.')
     n_virtual = len(virtual_to_physical)

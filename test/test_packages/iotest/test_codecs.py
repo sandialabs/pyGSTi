@@ -193,17 +193,19 @@ class TestCodecs(CodecsTestCase):
         # are correctly pickled within a DataSet.  In particular correct
         # preservation of the circuit's .str property
         pygsti.circuits.Circuit.default_expand_subcircuits = False # so exponentiation => CircuitLabels
-        ds = pygsti.data.DataSet(outcome_labels=('0', '1'))
-        c0 = pygsti.circuits.Circuit(None, stringrep="[Gx:0Gy:1]")
-        c = c0**2
-        self.assertTrue(isinstance(c.tup[0], CircuitLabel))
-        self.assertEqual(c.str, "([Gx:0Gy:1])^2")
-        ds.add_count_dict(c, {'0': 50, '1': 50})
-        s = pickle.dumps(ds)
-        ds2 = pickle.loads(s)
-        c2 = list(ds2.keys())[0]
-        self.assertEqual(c2.str, "([Gx:0Gy:1])^2")
-        pygsti.circuits.Circuit.default_expand_subcircuits = True
+        try:
+            ds = pygsti.data.DataSet(outcome_labels=('0', '1'))
+            c0 = pygsti.circuits.Circuit(None, stringrep="[Gx:0Gy:1]")
+            c = c0**2
+            self.assertTrue(isinstance(c.tup[0], CircuitLabel))
+            self.assertEqual(c.str, "([Gx:0Gy:1])^2@(0,1)")
+            ds.add_count_dict(c, {'0': 50, '1': 50})
+            s = pickle.dumps(ds)
+            ds2 = pickle.loads(s)
+            c2 = list(ds2.keys())[0]
+            self.assertEqual(c2.str, "([Gx:0Gy:1])^2@(0,1)")
+        finally:
+            pygsti.circuits.Circuit.default_expand_subcircuits = True
 
 
 if __name__ == "__main__":

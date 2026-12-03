@@ -5208,10 +5208,11 @@ def _compute_gate_penalty(gate_penalty: Optional[dict[str,float]], germ_list: Op
     if gate_penalty is not None:
         assert germ_list is not None, 'Must specify `germ_list` when using `gate_penalty`.'
         for gate, penalty_value in gate_penalty.items():
-            #loop through each ckt in the fiducial list.
             for germ in germ_list:
-                #alternative approach using the string 
-                #representation of the ckt.
-                num_gate_instances= germ.str.count(gate)
-                gate_score += num_gate_instances*penalty_value
+                num_gate_instances = sum(
+                    1 for i in range(germ.num_layers)
+                    for comp in germ.layer_label(i).components
+                    if comp.name == gate or str(comp) == gate
+                )
+                gate_score += num_gate_instances * penalty_value
     return gate_score

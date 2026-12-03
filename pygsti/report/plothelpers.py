@@ -44,7 +44,8 @@ def small_eigenvalue_err_rate(sigma, direct_gst_models):
     """
     if sigma is None: return _np.nan  # in plot processing, "None" circuits = no plot output = nan values
     mdl_direct = direct_gst_models[sigma]
-    key = Label('GsigmaLbl') if sigma.line_labels == ('*',) else Label('GsigmaLbl', sigma.line_labels)
+    from pygsti.circuits.circuitparser.constants import POVM_TARGET_DEFER
+    key = Label('GsigmaLbl') if sigma.line_labels == (POVM_TARGET_DEFER,) else Label('GsigmaLbl', sigma.line_labels)
     minEigval = min(abs(_np.linalg.eigvals(mdl_direct.operations[key])))
     # (approximate) per-gate error rate; max averts divide by zero error
     return 1.0 - minEigval**(1.0 / max(len(sigma), 1))

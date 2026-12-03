@@ -136,6 +136,14 @@ def _check_concat_compatibility(label1, label2):
     return label2, new_time
 
 
+def _fmt_float(x) -> str:
+    """Format an IEEE-754 double for exact round-trip, omitting redundant trailing '.0'."""
+    s = repr(float(x))
+    if s.endswith('.0'):
+        return s[:-2]
+    return s
+
+
 def _validated_sslbls(name, state_space_labels, typename="Label"):
     """
     Validate the `name` and `state_space_labels` arguments shared by the
@@ -859,7 +867,7 @@ class LabelTupWithTime(LabelTup, tuple):
         if self.sslbls:  # test for None and len == 0
             s += ":" + ":".join(map(str, self.sslbls))
         if self.time != 0.0:
-            s += ("!%f" % self.time).rstrip('0').rstrip('.')
+            s += "!" + _fmt_float(self.time)
         return s
 
     def __repr__(self) -> str:
@@ -979,7 +987,7 @@ class LabelStr(Label, str):
     def __str__(self) -> str:
         s = self[:]  # converts to a normal str
         if self.time != 0.0:
-            s += ("!%f" % self.time).rstrip('0').rstrip('.')
+            s += "!" + _fmt_float(self.time)
         return s
 
     def __repr__(self) -> str:
@@ -1589,11 +1597,11 @@ class CircuitLabel(LabelTupTupWithTime, tuple):
         if len(self.name) > 0:
             s = self.name
             if self.time != 0.0:
-                s += ("!%f" % self.time).rstrip('0').rstrip('.')
+                s += "!" + _fmt_float(self.time)
         else:
             s = "".join([str(lbl) for lbl in self.components])
             if self.time != 0.0:
-                s += ("!%f" % self.time).rstrip('0').rstrip('.')
+                s += "!" + _fmt_float(self.time)
             if len(self.components) > 0:
                 s = "(" + s + ")"  # add parenthesis
         if self[2] != 1: s += "^%d" % self[2]
@@ -1763,11 +1771,11 @@ class LabelTupWithArgs(LabelTupWithTime, tuple):
         """Defines how a Label is printed out, e.g. Gx:0 or Gcnot:1:2"""
         s = str(self.name)
         if self.args:  # test for None and len == 0
-            s += ";" + ";".join(map(str, self.args))
+            s += ";" + ";".join(repr(float(a)) if isinstance(a, float) else str(a) for a in self.args)
         if self.sslbls:  # test for None and len == 0
             s += ":" + ":".join(map(str, self.sslbls))
         if self.time != 0.0:
-            s += ("!%f" % self.time).rstrip('0').rstrip('.')
+            s += "!" + _fmt_float(self.time)
         return s
 
     def __repr__(self) -> str:

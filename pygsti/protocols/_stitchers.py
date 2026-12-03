@@ -515,7 +515,7 @@ def assert_no_implicit_idles(circuit: Circuit) -> None:
 def assert_mapped_circuit_matches_patch(mapped_circuit: Circuit, info: Dict[str, Any]) -> None:
     """Assert that `mapped_circuit`'s line labels match the patch, and its multi-qubit gates land on the patch's own edges."""
     expected_labels = {
-        q
+        str(q)
         for line in info["tensored_lines"]
         for q in line
     }

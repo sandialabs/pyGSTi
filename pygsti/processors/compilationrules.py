@@ -206,8 +206,8 @@ class CompilationRules(object):
         elif oplabel.name in self.local_templates:  # Third, construct from local template
             template_to_use = self.local_templates[oplabel.name]
 
-            # Template compilations always use integer qubit labels: 0 to N
-            to_real_label = {i: oplabel.sslbls[i] for i in template_to_use.line_labels}
+            # Template compilations always use integer qubit labels: 0 to N (coerced to strings on Circuit)
+            to_real_label = {int(i): oplabel.sslbls[int(i)] for i in template_to_use.line_labels}
 
             self._compiled_cache[oplabel] = template_to_use.map_state_space_labels(to_real_label)
         elif oplabel.name in self.function_templates:  # Fourth, construct from local function template
@@ -255,7 +255,9 @@ class CompilationRules(object):
                 compilation_circuit = self.local_templates[gn]
                 all_sslbls = compilation_circuit.line_labels
                 gn_nqubits = len(all_sslbls)
-                assert (all_sslbls == tuple(range(0, gn_nqubits))), \
+                expected_int_sslbls = tuple(range(0, gn_nqubits))
+                expected_str_sslbls = tuple(str(i) for i in expected_int_sslbls)
+                assert (all_sslbls == expected_str_sslbls), \
                     "Template circuits *must* have line labels == 0...(gate's #qubits-1), not %s!" % (
                         str(all_sslbls))
 
@@ -273,12 +275,12 @@ class CompilationRules(object):
                         layer_availability_factors.append(gate_availability)
 
                         gate_sslbls = gate.sslbls
-                        if gate_sslbls is None: gate_sslbls = all_sslbls
+                        if gate_sslbls is None: gate_sslbls = expected_int_sslbls
                         assert (len(set(layer_availability_sslbls).intersection(gate_sslbls)) == 0), \
                             "Duplicate state space labels in layer: %s" % str(layer)
                         layer_availability_sslbls.extend(gate_sslbls)  # integers
                     layer_availability = tuple(_itertools.product(*layer_availability_factors))
-                    if tuple(layer_availability_sslbls) != all_sslbls:  # then need to permute availability elements
+                    if tuple(layer_availability_sslbls) != expected_int_sslbls:  # then need to permute availability elements
                         p = {to: frm for frm, to in enumerate(layer_availability_sslbls)}  # use sslbls as *indices*
                         new_order = [p[i] for i in range(gn_nqubits)]
                         layer_availability = tuple(map(lambda el: tuple([el[i] for i in new_order]),

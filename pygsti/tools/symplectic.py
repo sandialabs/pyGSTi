@@ -1102,6 +1102,12 @@ def symplectic_rep_of_clifford_circuit(circuit, srep_dict=None, pspec=None):
     p : dictionary of numpy arrays
         The phase vector representing the Clifford implement by the input circuit
     """
+    from pygsti.circuits.circuitparser.constants import POVM_TARGET_DEFER
+    if circuit.line_labels == (POVM_TARGET_DEFER,):
+        raise ValueError(
+            f"Cannot compute symplectic rep of a circuit with deferred line labels '@({POVM_TARGET_DEFER})'; "
+            "specify explicit line_labels first."
+        )
     n = circuit.num_lines
     depth = circuit.depth
 
@@ -1203,14 +1209,17 @@ def symplectic_rep_of_clifford_layer(layer, n=None, q_labels=None, srep_dict=Non
     if not isinstance(layer, _Label):
         layer = _Label(layer)
 
+    q_label_to_idx = {ql: idx for idx, ql in enumerate(q_labels)}
+    q_label_str_to_idx = {str(ql): idx for idx, ql in enumerate(q_labels)}
+
     for sub_lbl in layer.components:
         matrix, phase = _lookup_clifford_srep_for_label(sub_lbl, srep_dict, pspec)
         nforgate = sub_lbl.num_qubits
         sub_lbl_qubits = sub_lbl.qubits if (sub_lbl.qubits is not None) else q_labels
         for ind1, qlabel1 in enumerate(sub_lbl_qubits):
-            qindex1 = q_labels.index(qlabel1)
+            qindex1 = q_label_to_idx[qlabel1] if qlabel1 in q_label_to_idx else q_label_str_to_idx[str(qlabel1)]
             for ind2, qlabel2 in enumerate(sub_lbl_qubits):
-                qindex2 = q_labels.index(qlabel2)
+                qindex2 = q_label_to_idx[qlabel2] if qlabel2 in q_label_to_idx else q_label_str_to_idx[str(qlabel2)]
                 # Put in the symp matrix elements
                 s[qindex1, qindex2] = matrix[ind1, ind2]
                 s[qindex1, qindex2 + n] = matrix[ind1, ind2 + nforgate]

@@ -40,11 +40,17 @@ def compute_qubit_lane_mappings_for_circuit(circuit: _Circuit) -> tuple[dict[int
     # A lane is then just a connected component of this graph -- every line
     # starts out in its own singleton component (so that lines untouched by
     # any multi-line gate still end up in their own lane).
+    from pygsti.circuits.circuitparser.constants import POVM_TARGET_DEFER
+    if circuit.line_labels == (POVM_TARGET_DEFER,):
+        raise ValueError(
+            f"Cannot split a circuit with deferred line labels '@({POVM_TARGET_DEFER})' into tensor lanes; "
+            "specify explicit line_labels first."
+        )
     graph = _nx.Graph()
     graph.add_nodes_from(circuit.line_labels)
     for layer_ind in range(circuit.num_layers):
         for op in circuit.layer(layer_ind):
-            qubits_used = op.qubits
+            qubits_used = tuple(str(q) for q in op.qubits) if op.qubits is not None else ()
             graph.add_edges_from(
                 (qubits_used[0], other) for other in qubits_used[1:]
             )
@@ -147,7 +153,11 @@ def _prepare_target_circuit(source: _Circuit, target_line_labels: _Tuple[_Union[
     padded._append_idling_layers_inplace(max_len - len(padded))
     padded.done_editing()
 
-    sslbl_map = dict(zip(padded.line_labels, target_line_labels))
+    sslbl_map = {}
+    for src, dst in zip(padded.line_labels, target_line_labels):
+        sslbl_map[src] = dst
+        if isinstance(src, str) and src.isdigit():
+            sslbl_map[int(src)] = dst
     mapper = layer_mappers[padded.num_lines]
     new_layers = [
         mapper[layer_lbl].map_state_space_labels(sslbl_map)

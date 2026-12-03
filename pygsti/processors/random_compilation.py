@@ -240,11 +240,11 @@ def pauli_randomize_circuit(circ: _Circuit,
             layers.append(layer)
             for g in layer:
                 if g.name == 'Gcnot':
-                    (control, target) = g.qubits
+                    (control, target) = (str(g.qubits[0]), str(g.qubits[1]))
                     p[qubit_map[control]] = (p[qubit_map[control]] + p[qubit_map[target]]) % 4
                     p[n + qubit_map[target]] = (p[n + qubit_map[control]] + p[n + qubit_map[target]]) % 4
                 elif g.name == 'Gcphase':
-                    (control, target) = g.qubits
+                    (control, target) = (str(g.qubits[0]), str(g.qubits[1]))
                     p[qubit_map[control]] = (p[qubit_map[control]] + p[n + qubit_map[target]]) % 4
                     p[qubit_map[target]] = (p[n + qubit_map[control]] + p[qubit_map[target]]) % 4
                 else:
@@ -344,11 +344,11 @@ def randomize_central_pauli(circ: _Circuit,
             layers.append(layer)
             for g in layer:
                 if g.name == 'Gcnot':
-                    (control, target) = g.qubits
+                    (control, target) = (str(g.qubits[0]), str(g.qubits[1]))
                     p[qubit_map[control]] = (p[qubit_map[control]] + p[qubit_map[target]]) % 4
                     p[n + qubit_map[target]] = (p[n + qubit_map[control]] + p[n + qubit_map[target]]) % 4
                 elif g.name == 'Gcphase':
-                    (control, target) = g.qubits
+                    (control, target) = (str(g.qubits[0]), str(g.qubits[1]))
                     p[qubit_map[control]] = (p[qubit_map[control]] + p[n + qubit_map[target]]) % 4
                     p[qubit_map[target]] = (p[n + qubit_map[control]] + p[qubit_map[target]]) % 4
                 else:
@@ -411,7 +411,8 @@ def update_u3_parameters(layer: Iterable[_Label],
         assert(g.name == 'Gu3')
         (theta, phi, lamb) = (float(g.args[0]), float(g.args[1]), float(g.args[2]))
         qubit = g.qubits[0]
-        qubit_index = qubit_map[qubit]
+        qubit_key = qubit if qubit in qubit_map else str(qubit)
+        qubit_index = qubit_map[qubit_key]
         if p[qubit_index] == 2:   # Z gate preceding the layer
             lamb = lamb + _np.pi
         if q[qubit_index] == 2:   # Z gate following the layer
@@ -429,7 +430,7 @@ def update_u3_parameters(layer: Iterable[_Label],
         new_label = _Label('Gu3', qubit, args=new_args)
             
         new_layer.append(new_label)
-        used_qubits.add(qubit)
+        used_qubits.add(qubit_key)
     
     for qubit, qubit_index in qubit_map.items():
         if qubit in used_qubits:

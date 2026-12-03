@@ -2907,7 +2907,9 @@ class DataSet(_MongoSerializable):
         None
         """
 
-        toPickle = {'cirIndexKeys': list(map(_cir.CompressedCircuit, self.cirIndex.keys())) if self.cirIndex else [],
+        from pygsti._version import version as _pygsti_version
+        toPickle = {'pygsti_version': _pygsti_version,
+                    'cirIndexKeys': list(map(_cir.CompressedCircuit, self.cirIndex.keys())) if self.cirIndex else [],
                     'cirIndexVals': list(self.cirIndex.values()) if self.cirIndex else [],
                     'olIndex': self.olIndex,
                     'olIndex_max': self.olIndex_max,

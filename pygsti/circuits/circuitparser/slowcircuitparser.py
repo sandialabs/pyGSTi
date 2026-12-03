@@ -9,13 +9,80 @@
 #***************************************************************************************************
 
 from pygsti.baseobjs import label as _lbl
+from .constants import POVM_TARGET_DEFER
+import re as _re
 import sys
+import warnings as _warnings
 
 
-# The two helpers below are imported by fastcircuitparser.pyx as well; a change here
+# The helpers below are imported by fastcircuitparser.pyx as well; a change here
 # changes the Cython parser's behavior too.
+_FLOAT_RE = _re.compile(r'^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$')
+
+
 def _to_int_or_strip(x):
     return int(x) if x.strip().isdigit() else x.strip()
+
+
+def _parse_arg_token(token: str):
+    """Shared argument classifier used by both slow and fast circuit parsers."""
+    if len(token) == 0:
+        raise ValueError("Empty gate argument in circuit string.")
+    if _FLOAT_RE.match(token):
+        return float(token)
+    return token
+
+
+def _parse_time_token(token: str) -> float:
+    """Shared label-time parser accepting IEEE-754 scientific notation and rejecting negative times."""
+    if len(token) == 0 or not _FLOAT_RE.match(token):
+        raise ValueError(f"Invalid label time: {token!r}")
+    val = float(token)
+    if val < 0.0:
+        raise ValueError(f"Label time cannot be negative: {val}")
+    return val
+
+
+def _check_no_repeated_spam(lbls_list, exponent: int):
+    """Reject repeating prep ('rho...') or POVM ('M...') layers with '^n' (n > 1)."""
+    if exponent <= 1:
+        return
+    for lbl in lbls_list:
+        comps = lbl.components if hasattr(lbl, 'components') else (lbl,)
+        for c in comps:
+            if isinstance(c, _lbl.Label) and c.IS_SIMPLE and isinstance(c.name, str):
+                if c.name.startswith('rho') or c.name.startswith('M'):
+                    raise ValueError(f"Cannot repeat prep or POVM layer {c!r} with exponent ^{exponent}.")
+
+
+def _check_sslbls_homogeneous(sslbls):
+    """Ensure parsed sslbls on a single label do not mix ints and strs."""
+    if len(sslbls) > 1:
+        first_is_int = isinstance(sslbls[0], int)
+        if any(isinstance(x, int) != first_is_int for x in sslbls[1:]):
+            raise ValueError(f"Mixed int/str target labels in single label: {tuple(sslbls)!r}")
+
+
+def _strip_multops(code):
+    """Strip canonical '⋅' (U+22C5) and deprecated '*' multiplication ops (preserving ':*')."""
+    if '\u22c5' in code:
+        code = code.replace('\u22c5', '')
+    if '*' in code:
+        out = []
+        deprecated_found = False
+        for idx, ch in enumerate(code):
+            if ch == '*' and (idx == 0 or code[idx - 1] != ':'):
+                deprecated_found = True
+            else:
+                out.append(ch)
+        if deprecated_found:
+            _warnings.warn(
+                "Using '*' as a multiplication operator in circuit strings is deprecated "
+                "and will be removed in pyGSTi 0.12; use '⋅' (U+22C5) or omit the operator.",
+                DeprecationWarning, stacklevel=3
+            )
+        code = ''.join(out)
+    return code
 
 
 def _layer_is_canonical(lbls_list):
@@ -50,12 +117,12 @@ def parse_circuit(code, create_subcircuits=True, integerize_sslbls=True):
         code, *extras = code.split('@')
         labels = extras[0].strip("( )")  # remove opening and closing parenthesis
         if len(labels) > 0:
-            labels = tuple(map(_to_int_or_strip, labels.split(',')))
+            labels = tuple(x.strip() for x in labels.split(','))
         else:
             labels = ()  # no labels
 
         if len(extras) > 1:
-            occurrence_id = _to_int_or_strip(extras[1])
+            occurrence_id = extras[1].strip()
         else:
             occurrence_id = None
     else:
@@ -71,7 +138,8 @@ def parse_circuit(code, create_subcircuits=True, integerize_sslbls=True):
     else: interlayer_marker = u''  # matches nothing
 
     result = []; interlayer_marker_inds = []
-    code = code.replace('*', '')  # multiplication is implicit (no need for '*' ops)
+    if '\u22c5' in code or '*' in code:
+        code = _strip_multops(code)
     i = 0; end = len(code); segment = 0
 
     while i < end:
@@ -123,6 +191,7 @@ def _get_next_lbls(s, start, end, create_subcircuits, integerize_sslbls, segment
         if i == end: raise ValueError("mismatched parenthesis")
         i += 1
         exponent, i = _parse_exponent(s, i, end)
+        _check_no_repeated_spam(lbls_list, exponent)
 
         if exponent != 1 and len(interlayer_marker_inds) > 0:
             if exponent == 0: interlayer_marker_inds = ()
@@ -145,12 +214,13 @@ def _get_next_lbls(s, start, end, create_subcircuits, integerize_sslbls, segment
         i = start + 1
         lbls_list = []
         while i < end and s[i] != "]":
-            lbls, i, segment, _ = _get_next_lbls(s, i, end, create_subcircuits, integerize_sslbls, segment,
-                                                 interlayer_marker)  # but don't actually look for marker
+            lbls, i, segment, _ = _get_next_lbls(s, i, end, True, integerize_sslbls, segment,
+                                                 interlayer_marker)  # keep nested (...) as CircuitLabel inside [...]
             lbls_list.extend(lbls)
         if i == end: raise ValueError("mismatched parenthesis")
         i += 1
         exponent, i = _parse_exponent(s, i, end)
+        _check_no_repeated_spam(lbls_list, exponent)
 
         if len(lbls_list) == 0:
             to_exponentiate = _lbl.LabelTupTup(())
@@ -172,6 +242,7 @@ def _get_next_lbls(s, start, end, create_subcircuits, integerize_sslbls, segment
     else:
         lbls, i, segment = _get_next_simple_lbl(s, start, end, integerize_sslbls, segment)
         exponent, i = _parse_exponent(s, i, end)
+        _check_no_repeated_spam(lbls, exponent)
         return lbls * exponent, i, segment, ()
 
 
@@ -201,8 +272,8 @@ def _get_next_simple_lbl(s, start, end, integerize_sslbls, segment):
             if not ('a' <= c <= 'z' or '0' <= c <= '9' or c == '_' or c == '(' or c == ')'):
                 raise ValueError("Invalid character '%s' in gate name: %s..." % (c, s[start - 1:start + 4]))
             i += 1
-        if s[i] != '}' or start + 1 >= i - 1:
-            raise ValueError("Invalid '{' at: %s..." % s[start - 1:start + 4])
+        if i >= end or s[i] != '}' or start + 1 >= i - 1:
+            raise ValueError("Invalid '{' at: %s..." % s[max(0, start - 1):start + 4])
         i += 1
     else:
         while i < end:
@@ -221,18 +292,21 @@ def _get_next_simple_lbl(s, start, end, integerize_sslbls, segment):
             c = s[i]
             if 'a' <= c <= 'z' or '0' <= c <= '9' or c == '_' or c == 'Q' or c == '.' or c == '/' or c == '-':
                 i += 1
+            elif c == '+' and i > last and s[i - 1] in ('e', 'E'):
+                i += 1
             else:
                 break
-        try:
-            arg = float(s[last:i])
-        except:
-            arg = s[last:i]
-        args.append(arg); last = i
+        args.append(_parse_arg_token(s[last:i])); last = i
 
     sslbls = []
     while i < end and s[i] == u':':
         i += 1
         last = i
+        if i < end and s[i] == POVM_TARGET_DEFER:
+            i += 1
+            sslbls.append(POVM_TARGET_DEFER)
+            last = i
+            continue
         is_int = True
         while i < end:
             c = s[i]
@@ -253,26 +327,31 @@ def _get_next_simple_lbl(s, start, end, integerize_sslbls, segment):
                 i += 1
                 is_int = False
             elif last == i and u'A' <= c <= u'Z':
-                msg = f"Invalid target label: {s[last:i + 1]!r}. Labels can't start with uppercase letters other than Q, T, and L."
+                msg = f"Invalid target label: {s[last:i + 1]!r}. Labels can't start with uppercase letters other than Q, T, L, A, and D."
                 raise ValueError(msg)
             else:
                 break
+        if last == i:
+            raise ValueError(f"Empty target label after ':' in circuit string at: {s[max(0, last - 4):last + 4]!r}")
         if integerize_sslbls and is_int:
             sslbls.append(int(s[last:i]))
         else:
             sslbls.append(sys.intern(s[last:i]))
         last = i
+    _check_sslbls_homogeneous(sslbls)
 
     if i < end and s[i] == '!':
         i += 1
         last = i
         while i < end:
             c = s[i]
-            if '0' <= c <= '9' or c == '.':
+            if '0' <= c <= '9' or c == '.' or c == 'e' or c == 'E':
+                i += 1
+            elif c in ('+', '-') and (i == last or s[i - 1] in ('e', 'E')):
                 i += 1
             else:
                 break
-        time = float(s[last:i])
+        time = _parse_time_token(s[last:i])
     else:
         time = 0.0
 

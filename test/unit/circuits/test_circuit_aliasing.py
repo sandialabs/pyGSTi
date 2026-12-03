@@ -89,8 +89,8 @@ class CircuitAliasingTester(BaseCase):
         self.assertEqual(s._labels[0], p._labels[0])
 
     def test_editable_copy_does_not_share_nested_compound_label_lists(self):
-        inner = Label((('Gx', 0), ('Gy', 1)))
-        p = Circuit([[inner, ('Gz', 2)]], line_labels=(0, 1, 2), editable=True)
+        p = Circuit("[Gx:0Gy:1][Gz:2]", line_labels=(0, 1, 2), editable=True)
+        p._labels[0] = [[Label('Gx', 0), Label('Gy', 1)], Label('Gz', 2)]
         q = p.copy(editable=True)
         self.assertIsNot(q._labels, p._labels)              # outer list
         self.assertIsNot(q._labels[0], p._labels[0])        # per-layer list

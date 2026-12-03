@@ -382,7 +382,8 @@ class ErrorGeneratorPropagator:
         #Next we take the input circuit and construct a list of dictionaries, each corresponding
         #to the error generators for a particular gate layer.
         #TODO: Add proper inferencing for number of qubits:
-        assert circuit.line_labels is not None and circuit.line_labels != ('*',)
+        from pygsti.circuits.circuitparser.constants import POVM_TARGET_DEFER
+        assert circuit.line_labels is not None and circuit.line_labels != (POVM_TARGET_DEFER,)
         errorgen_layers = self.construct_errorgen_layers(circuit, len(circuit.line_labels), include_spam)
 
         workers = _determine_num_workers(num_workers) if pool is None else _resolve_pool_workers(pool)
@@ -589,7 +590,8 @@ class ErrorGeneratorPropagator:
         #Next we take the input circuit and construct a list of dictionaries, each corresponding
         #to the error generators for a particular gate layer.
         #TODO: Add proper inferencing for number of qubits:
-        assert circuit.line_labels is not None and circuit.line_labels != ('*',)
+        from pygsti.circuits.circuitparser.constants import POVM_TARGET_DEFER
+        assert circuit.line_labels is not None and circuit.line_labels != (POVM_TARGET_DEFER,)
         errorgen_layers = self.construct_errorgen_layers(circuit, len(circuit.line_labels), include_spam, fixed_rate=1)
         #propagate the errorgen_layers through the propagation_layers to get a list
         #of end of circuit error generator dictionaries.
@@ -646,7 +648,8 @@ class ErrorGeneratorPropagator:
         #Next we take the input circuit and construct a list of dictionaries, each corresponding
         #to the error generators for a particular gate layer.
         #TODO: Add proper inferencing for number of qubits:
-        assert circuit.line_labels is not None and circuit.line_labels != ('*',)
+        from pygsti.circuits.circuitparser.constants import POVM_TARGET_DEFER
+        assert circuit.line_labels is not None and circuit.line_labels != (POVM_TARGET_DEFER,)
         errorgen_layers = self.construct_errorgen_layers(circuit, len(circuit.line_labels), include_spam, fixed_rate=1)
         #propagate the errorgen_layers through the propagation_layers to get a list
         #of end of circuit error generator dictionaries.

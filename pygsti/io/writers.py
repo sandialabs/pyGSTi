@@ -76,10 +76,16 @@ def write_empty_dataset(filename, circuits,
 
     with open(str(filename), 'w') as output:
         zeroCols = "  ".join(['0'] * num_zero_cols)
+        output.write(_pygsti_version_comment())
         output.write(header_string + '\n')
         for circuit in circuits:  # circuit should be a Circuit object here
             output.write(circuit.str + "  " + zeroCols + (("  %f" %
                                                            circuit.weight) if append_weights_column else "") + '\n')
+
+
+def _pygsti_version_comment() -> str:
+    from pygsti._version import version as _pygsti_version
+    return f"# pyGSTi version: {_pygsti_version}\n"
 
 
 def _outcome_to_str(x):
@@ -142,9 +148,12 @@ def write_dataset(filename, dataset, circuits=None,
         assert(all([ol in outcome_label_order for ol in outcomeLabels]))
         outcomeLabels = outcome_label_order
 
-    headerString = ""
+    headerString = _pygsti_version_comment()
     if hasattr(dataset, 'comment') and dataset.comment is not None:
         for commentLine in dataset.comment.split('\n'):
+            stripped = commentLine.lstrip('#').strip()
+            if stripped.startswith('pyGSTi version:'):
+                continue
             if commentLine.startswith('#'):
                 headerString += commentLine + '\n'
             else:
@@ -246,9 +255,12 @@ def write_multidataset(filename, multidataset, circuits=None, outcome_label_orde
 
     dsLabels = list(multidataset.keys())
 
-    headerString = ""
+    headerString = _pygsti_version_comment()
     if hasattr(multidataset, 'comment') and multidataset.comment is not None:
         for commentLine in multidataset.comment.split('\n'):
+            stripped = commentLine.lstrip('#').strip()
+            if stripped.startswith('pyGSTi version:'):
+                continue
             if commentLine.startswith('#'):
                 headerString += commentLine + '\n'
             else:
@@ -294,6 +306,7 @@ def write_circuit_list(filename, circuits, header=None):
         raise ValueError("Argument circuits must be a list of Circuit objects!")
 
     with open(str(filename), 'w') as output:
+        output.write(_pygsti_version_comment())
         if header is not None:
             output.write("# %s" % header + '\n')
 

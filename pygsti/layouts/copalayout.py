@@ -244,7 +244,7 @@ class CircuitOutcomeProbabilityArrayLayout(_NicelySerializable):
         std = _stdinput.StdInputParser()
 
         circuits = _CircuitList.from_nice_serialization(state['circuits'])
-        unique_circuits = [std.parse_circuit(s, create_subcircuits=_Circuit.default_expand_subcircuits)
+        unique_circuits = [std.parse_circuit(s, create_subcircuits=not _Circuit.default_expand_subcircuits)
                            for s in state['unique_circuits']]
         to_unique = {k: v for k, v in state['to_unique']}
         elindex_outcome_tuples = _collections.OrderedDict(state['elindex_outcome_tuples'])

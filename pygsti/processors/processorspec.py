@@ -1344,8 +1344,17 @@ class QubitProcessorSpec(QuditProcessorSpec):
         -------
         QubitProcessorSpec
         """
-        def mapper_func(line_label): return mapper[line_label] \
-            if isinstance(mapper, dict) else mapper(line_label)
+        def mapper_func(line_label):
+            if isinstance(mapper, dict):
+                if line_label in mapper:
+                    return mapper[line_label]
+                s = str(line_label)
+                if s in mapper:
+                    return mapper[s]
+                if s.isdigit() and int(s) in mapper:
+                    return mapper[int(s)]
+                raise KeyError(line_label)
+            return mapper(line_label)
 
         mapped_qubit_labels = tuple(map(mapper_func, self.qubit_labels))
 
@@ -1360,7 +1369,7 @@ class QubitProcessorSpec(QuditProcessorSpec):
             else:
                 availability[gn] = self.availability[gn]
 
-        qubit_graph = self.qubit_graph.map_qubit_labels(mapper)
+        qubit_graph = self.qubit_graph.map_qubit_labels(mapper_func)
 
         return QubitProcessorSpec(
             self.num_qubits, self.gate_names, self.gate_unitaries, availability,

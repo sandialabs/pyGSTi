@@ -11,6 +11,7 @@ A sub-package holding circuit-related objects
 #***************************************************************************************************
 
 from .circuit import Circuit, SeparatePOVMCircuit
+from .circuitparser.constants import POVM_TARGET_DEFER
 from .circuitlist import CircuitList
 from .circuitstructure import CircuitPlaquette, FiducialPairPlaquette, \
     GermFiducialPairPlaquette, PlaquetteGridCircuitStructure

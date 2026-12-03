@@ -154,11 +154,6 @@ def _create_raw_lsgst_lists(op_label_src, prep_strs, effect_strs, germ_list, max
                        + " max-length list at 1 now."
                        + "")
 
-    # ensure circuit lists have computed their string reps so addition produces "nice" strings for printing
-    [germ.str for germ in germ_list]
-    [c.str for c in prep_strs]
-    [c.str for c in effect_strs]
-
     from pygsti.processors.processorspec import QubitProcessorSpec as _QuditProcessorSpec
     from pygsti.models.model import OpModel as _OpModel
     if isinstance(op_label_src, _QuditProcessorSpec):
@@ -412,11 +407,6 @@ def create_lsgst_circuit_lists(op_label_src, prep_fiducials, meas_fiducials, ger
         repeated germs limited to previous max-lengths are also included.
         Note that a "0" maximum-length corresponds to the LGST strings.
     """
-
-    # ensure circuit lists have computed their string reps so addition produces "nice" strings for printing
-    [germ.str for germ in germs]
-    [c.str for c in prep_fiducials]
-    [c.str for c in meas_fiducials]
 
     def filter_ds(circuits, ds, missing_lgst):
         """Filter a list of circuits so that only those appearing in dataset are included."""

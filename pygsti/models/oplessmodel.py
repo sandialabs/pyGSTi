@@ -424,7 +424,8 @@ class ErrorRatesModel(SuccessFailModel):
                                      for i in range(depth)]
 
         # Bit-flip readout error as a pre-measurement depolarizing channel.
-        inds_to_mult = [r_inds[q] for q in circuit.line_labels]
+        r_inds_by_str = {str(k): v for k, v in r_inds.items()}
+        inds_to_mult = [r_inds[q] if q in r_inds else r_inds_by_str[str(q)] for q in circuit.line_labels]
         inds_to_mult_by_layer.append(_np.array(inds_to_mult, _np.int64))
 
         # The scaling constant such that lambda = 1 - alpha * epsilon where lambda is the diagonal of a depolarizing

@@ -174,7 +174,7 @@ class AssignDesignsLengthPairingTester(BaseCase):
                 self.assertEqual(len(circuit_lists[0]), max(oneq_len, twoq_len))
                 # Every generated circuit spans all three qubits.
                 for c in circuit_lists[0]:
-                    self.assertEqual(set(c.line_labels), {0, 1, 2})
+                    self.assertEqual(set(c.line_labels), {'0', '1', '2'})
 
     def test_shorter_list_recycled_up_to_longer(self):
         cases = [
@@ -209,7 +209,7 @@ class AssignDesignsLengthPairingTester(BaseCase):
             # Every layer covers all lines (shallower lanes were padded with explicit
             # idles), so the circuit is rectangular: each layer touches every qubit.
             for i in range(c.num_layers):
-                covered = {q for op in c.layer_with_idles(i) for q in op.qubits}
+                covered = {str(q) for op in c.layer_with_idles(i) for q in op.qubits}
                 self.assertEqual(covered, set(c.line_labels))
 
 
@@ -306,7 +306,7 @@ class LineOrderTester(BaseCase):
                     circuit_lists = _stitch((3, 5), (3, 5), vertices, color_patches, seed=1,
                                             share_same_shape_schedules=share)
                     orders = {c.line_labels for L in circuit_lists for c in L}
-                    self.assertEqual(orders, {tuple(vertices)})
+                    self.assertEqual(orders, {tuple(str(v) for v in vertices)})
 
 
 class IndependentSchedulesTester(BaseCase):
@@ -738,7 +738,7 @@ class HelperRejectsMalformedInputTester(_SGSTFixture, BaseCase):
         with self.assertRaises(AssertionError) as ctx:
             _validate_stitched_circuits(
                 [[circuit]], (0, 1, 2), self._TWO_PATCHES)
-        self.assertEqual(ctx.exception.args[0], ({0, 1}, {0, 1, 2}))
+        self.assertEqual(ctx.exception.args[0], ({'0', '1'}, {'0', '1', '2'}))
 
     def test_implicit_idles_are_rejected(self):
         # Same circuit content as the accepted case below but without the explicit
@@ -795,7 +795,7 @@ class HelperRejectsMalformedInputTester(_SGSTFixture, BaseCase):
         # the edge check is what actually fires.
         bad_circuit = Circuit([Label('Gcnot', (1, 2))],
                               line_labels=tuple(sorted(expected_labels)))
-        self.assertEqual(set(bad_circuit.line_labels), expected_labels)
+        self.assertEqual(set(bad_circuit.line_labels), {str(q) for q in expected_labels})
 
         with self.assertRaises(AssertionError) as ctx:
             assert_mapped_circuit_matches_patch(bad_circuit, info)
@@ -978,7 +978,7 @@ class MapQubitLabelsTester(_SGSTFixture, BaseCase):
         self.assertEqual(self.design.qubit_labels, (0, 1, 2))
         self.assertEqual(self.design.processor_spec.qubit_labels, (0, 1, 2))
         self.assertEqual(self.design.color_patches, {0: [(0, 1)], 1: [(1, 2)]})
-        self.assertEqual(self.design.circuit_lists[-1][0].line_labels, (0, 1, 2))
+        self.assertEqual(self.design.circuit_lists[-1][0].line_labels, ('0', '1', '2'))
 
     def test_debug_check_rejects_a_design_that_was_already_malformed(self):
         # A design built with debug_check=False cannot launder itself clean by

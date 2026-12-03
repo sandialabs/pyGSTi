@@ -210,10 +210,10 @@ print(ecircuit1)
 ecircuit1.delete_layers([2,3])
 print(ecircuit1)
 
-ecircuit1.insert_idling_lines(2, ['N1','N2'])
+ecircuit1.insert_idling_lines(2, ['Q4','Q5'])
 print(ecircuit1)
 
-ecircuit1.delete_lines(['N1','N2'])
+ecircuit1.delete_lines(['Q4','Q5'])
 print(ecircuit1)
 ```
 
@@ -253,41 +253,42 @@ print(c2.serialize())
 ```
 
 ### String representations
-`Circuit` objects carry along with them a string representation, accessible via the `.str` member.  This is intended to hold a compact human-readable expression for the circuit that can be parsed, using pyGSTi's standard circuit format and conventions, to reconstruct the circuit.  This isn't quite true because the line-labels are not currently contained in the string representation, but this will likely change in future releases.
+Every `Circuit` has a canonical single-line string representation, accessible via the `.str` property.  It is generated on demand from the circuit's layers, line labels (always emitted as `@(...)`, including `@(*)` for deferred line labels), occurrence id, and compilable layer indices, so that `Circuit(c.str) == c` holds for every circuit in the grammar.
 
-Here's how you can construct a `Circuit` with or from a string representation which thereafter illustrates how you can print different representation of a `Circuit`.  Note that two `Circuits` may be equal even if their string representations are different.
+Here is how you can construct a `Circuit` from tuples or from a string representation, and inspect its representations:
 
 ```{code-cell} ipython3
-#Construction of a Circuit
+# Construction of a Circuit
 c1 = Circuit( ('Gx','Gx') ) # from a tuple
 c2 = Circuit( ('Gx','Gx'), stringrep="Gx^2" ) # from tuple and string representations (must match!)
 c3 = Circuit( "Gx^2" ) # from just a string representation
 
-#All of these are equivalent (even though their string representations aren't -- only tuples are compared)
+# All of these are equivalent and produce the same canonical .str
 assert(c1 == c2 == c3)
+assert(c1.str == c2.str == c3.str)
 
-#Printing displays the Circuit representation
+# Printing displays the multi-line ASCII circuit diagram
 print("Printing as string (multi-line string rep)")
 print("c1 = %s" % c1)
 print("c2 = %s" % c2)
 print("c3 = %s" % c3, end='\n\n')
 
-#Printing displays the Circuit representation
+# .str displays the canonical single-line string representation
 print("Printing .str (single-line string rep)")
 print("c1 = %s" % c1.str)
 print("c2 = %s" % c2.str)
 print("c3 = %s" % c3.str, end='\n\n')
 
-#Casting to tuple displays the tuple representation
+# Casting to tuple displays the tuple representation
 print("Printing tuple(.) (tuple rep)")
 print("c1 =", tuple(c1))
 print("c2 =", tuple(c2))
 print("c3 =", tuple(c3), end='\n\n')
 
-#Operations
-assert(c1 == ('Gx','Gx')) #can compare with tuples
-c4 = c1+c2 #addition (note this concatenates string reps)
-c5 = c1*3  #integer-multplication (note this exponentiates in string rep)
+# Operations
+assert(c1 == ('Gx','Gx')) # can compare with tuples
+c4 = c1+c2 # concatenation
+c5 = c1*3  # repetition
 print("c1 + c2 = ",c4.str, ", tuple = ", tuple(c4))
 print("c1*3    = ",c5.str, ", tuple = ", tuple(c5), end='\n\n')
 ```

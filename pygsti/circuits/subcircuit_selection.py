@@ -361,10 +361,10 @@ def simple_weighted_subcirc_selection(full_circ: _Circuit,
         for layer_idx in range(start, end+1):
             new_layer = []
             for op in full_circ._layer_components(layer_idx):
-                if all([q in qubit_subset for q in op.qubits]):
+                if all([str(q) in qubit_subset for q in op.qubits]):
                     # This is inside our width/depth, so add it
                     new_layer.append(op)
-                elif any([q in qubit_subset for q in op.qubits]):
+                elif any([str(q) in qubit_subset for q in op.qubits]):
                     # This is dangling, account for it and deal with it later
                     possible_dropped_gates.append((op, len(subcirc_layers)))
                 # else we are totally outside, so not dropped
@@ -688,7 +688,7 @@ def _greedy_growth_subcirc(circ: _Circuit,
         # We can iterate through and check for 2-qubit gate counts as a heuristic for what qubits
         # are likely to not add too many dangling gates
         # Can probably do something even better here, but this may be good enough
-        remaining_qubits = set(circ.line_labels) - qubit_subset
+        remaining_qubits = set(circ.line_labels) - {str(q) for q in qubit_subset}
         remaining_2q_gate_counts = {q: 0 for q in remaining_qubits}
         # `_layer_components` indexes top-level layers (`num_layers`), but we want to count
         # gates in every executed layer (`depth`).  Those differ only when the circuit
@@ -698,7 +698,7 @@ def _greedy_growth_subcirc(circ: _Circuit,
         for layer_idx in range(remaining_width_circ.depth):
             for op in remaining_width_circ._layer_components(layer_idx):
                 for q in op.qubits:
-                    remaining_2q_gate_counts[q] += 1
+                    remaining_2q_gate_counts[str(q)] += 1
 
         # Sort and add qubits with lowest 2Q gate counts
         sorted_gate_counts = sorted(list(remaining_2q_gate_counts.items()), key=lambda x: x[1])

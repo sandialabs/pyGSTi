@@ -34,7 +34,21 @@ from ...baseobjs import label as _lbl
 # has anything Cython can type -- both are generic operations on Python objects, so a
 # compiled copy runs no faster than the imported one and only invites the two
 # definitions to drift apart.
-from .slowcircuitparser import _layer_is_canonical, _to_int_or_strip
+from .slowcircuitparser import (
+    _layer_is_canonical,
+    _to_int_or_strip,
+    _strip_multops,
+    _parse_arg_token,
+    _parse_time_token,
+    _check_no_repeated_spam,
+    _check_sslbls_homogeneous,
+)
+from .constants import POVM_TARGET_DEFER as _PY_POVM_TARGET_DEFER
+
+# Cython-level constant kept in sync with Python POVM_TARGET_DEFER
+cdef unicode POVM_TARGET_DEFER = u'*'
+cdef Py_UCS4 POVM_TARGET_DEFER_CHAR = u'*'
+assert POVM_TARGET_DEFER == _PY_POVM_TARGET_DEFER
 
 
 #Use 64-bit integers
@@ -45,16 +59,16 @@ ctypedef unsigned long long UINT
 @cython.boundscheck(False) # turn off bounds-checking for entire function
 @cython.wraparound(False)  # turn off negative index wrapping for entire function
 def parse_circuit(unicode code, bool create_subcircuits, bool integerize_sslbls):
-    if '@' in code:  # format:  <string>@<line_labels>
+    if '@' in code:  # format:  <string>@<line_labels>[@<occurrence_id>]
         code, *extras = code.split(u'@')
         labels = extras[0].strip(u"( )")  # remove opening and closing parenthesis
         if len(labels) > 0:
-            labels = tuple(map(_to_int_or_strip, labels.split(u',')))
+            labels = tuple(x.strip() for x in labels.split(u','))
         else:
             labels = ()  # no labels
 
         if len(extras) > 1:
-            occurrence_id = _to_int_or_strip(extras[1])
+            occurrence_id = extras[1].strip()
         else:
             occurrence_id = None
     else:
@@ -70,7 +84,8 @@ def parse_circuit(unicode code, bool create_subcircuits, bool integerize_sslbls)
     else: interlayer_marker = u''  # matches nothing
 
     result = []; interlayer_marker_inds = []
-    code = code.replace(u'*',u'')  # multiplication is implicit (no need for '*' ops)
+    if u'\u22c5' in code or u'*' in code:
+        code = _strip_multops(code)
     i = 0; end = len(code); segment = 0
     while i < end:
         if code[i] == interlayer_marker:
@@ -133,6 +148,7 @@ cdef get_next_lbls(unicode s, INT start, INT end, bool create_subcircuits, bool 
         if i == end: raise ValueError("mismatched parenthesis")
         i += 1
         exponent, i = parse_exponent(s,i,end)
+        _check_no_repeated_spam(lbls_list, exponent)
 
         if exponent != 1 and len(interlayer_marker_inds) > 0:
             if exponent == 0: interlayer_marker_inds = ()
@@ -155,13 +171,13 @@ cdef get_next_lbls(unicode s, INT start, INT end, bool create_subcircuits, bool 
         i = start+1
         lbls_list = []
         while i < end and s[i] != u"]":
-            #lbls,i,segment = get_next_simple_lbl(s,i,end, integerize_sslbls, segment)  #ONLY SIMPLE LABELS in [] (no parens)
-            lbls,i,segment,_ = get_next_lbls(s,i,end, create_subcircuits, integerize_sslbls, segment,
-                                           interlayer_marker)  # but don't actually look for marker
+            lbls,i,segment,_ = get_next_lbls(s,i,end, True, integerize_sslbls, segment,
+                                           interlayer_marker)  # keep nested (...) as CircuitLabel inside [...]
             lbls_list.extend(lbls)
         if i == end: raise ValueError("mismatched parenthesis")
         i += 1
         exponent, i = parse_exponent(s,i,end)
+        _check_no_repeated_spam(lbls_list, exponent)
 
         if len(lbls_list) == 0:
             to_exponentiate = _lbl.LabelTupTup( () )
@@ -182,6 +198,7 @@ cdef get_next_lbls(unicode s, INT start, INT end, bool create_subcircuits, bool 
     else:
         lbls,i,segment = get_next_simple_lbl(s,start,end, integerize_sslbls, segment)
         exponent, i = parse_exponent(s,i,end)
+        _check_no_repeated_spam(lbls, exponent)
         return lbls*exponent, i, segment, ()
 
 @cython.boundscheck(False) # turn off bounds-checking for entire function
@@ -229,8 +246,8 @@ cdef get_next_simple_lbl(unicode s, INT start, INT end, bool integerize_sslbls, 
             if not (u'a' <= c <= u'z' or u'0' <= c <= u'9' or c == u'_' or c == u'(' or c == u')'):
                 raise ValueError("Invalid character '%s' in gate name: %s..." % (c, s[start-1:start+4]))
             i += 1
-        if s[i] != u'}' or start + 1 >= i - 1:
-            raise ValueError("Invalid '{' at: %s..." % s[start - 1:start + 4])
+        if i >= end or s[i] != u'}' or start + 1 >= i - 1:
+            raise ValueError("Invalid '{' at: %s..." % s[max(0, start - 1):start + 4])
         i += 1
     else:
         while i < end:
@@ -244,21 +261,26 @@ cdef get_next_simple_lbl(unicode s, INT start, INT end, bool integerize_sslbls, 
     args = []
     while i < end and s[i] == u';':
         i += 1
-        last = i; is_float = True
+        last = i
         while i < end:
             c = s[i]
-            if u'0' <= c <= u'9' or c == u'.' or c == u'-' or c == u'e': #last case for scientific notation
+            if u'a' <= c <= u'z' or u'0' <= c <= u'9' or c == u'_' or c == u'Q' or c == u'.' or c == u'/' or c == u'-':
                 i += 1
-            elif u'a' <= c <= u'z' or c == u'_' or c == u'Q' or c == u'/':
-                i += 1; is_float = False
+            elif c == u'+' and i > last and (s[i - 1] == u'e' or s[i - 1] == u'E'):
+                i += 1
             else:
                 break
-        args.append(float(s[last:i]) if is_float else s[last:i]); last = i
+        args.append(_parse_arg_token(s[last:i])); last = i
 
     sslbls = []
     while i < end and s[i] == u':':
         i += 1
         last = i
+        if i < end and s[i] == POVM_TARGET_DEFER_CHAR:
+            i += 1
+            sslbls.append(POVM_TARGET_DEFER)
+            last = i
+            continue
         is_int = True
         while i < end:
             c = s[i]
@@ -279,26 +301,31 @@ cdef get_next_simple_lbl(unicode s, INT start, INT end, bool integerize_sslbls, 
                 i += 1
                 is_int = False
             elif last == i and u'A' <= c <= u'Z':
-                msg = f"Invalid target label: {s[last:i + 1]!r}. Labels can't start with uppercase letters other than Q, T, and L."
+                msg = f"Invalid target label: {s[last:i + 1]!r}. Labels can't start with uppercase letters other than Q, T, L, A, and D."
                 raise ValueError(msg)
             else:
                 break
+        if last == i:
+            raise ValueError(f"Empty target label after ':' in circuit string at: {s[max(0, last - 4):last + 4]!r}")
         if integerize_sslbls and is_int:
             sslbls.append(int(s[last:i]))
         else:
             sslbls.append(sys.intern(s[last:i]))
         last = i
+    _check_sslbls_homogeneous(sslbls)
 
     if i < end and s[i] == u'!':
         i += 1
         last = i
         while i < end:
             c = s[i]
-            if u'0' <= c <= u'9' or c == u'.':
+            if u'0' <= c <= u'9' or c == u'.' or c == u'e' or c == u'E':
+                i += 1
+            elif (c == u'+' or c == u'-') and (i == last or s[i - 1] == u'e' or s[i - 1] == u'E'):
                 i += 1
             else:
                 break
-        time = float(s[last:i])
+        time = _parse_time_token(s[last:i])
     else:
         time = 0.0
 

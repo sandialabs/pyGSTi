@@ -21,13 +21,13 @@ class CircuitTester(BaseCase):
         self.assertEqual(c.depth, 0)
         self.assertEqual(c.size, 0)
         self.assertEqual(c.num_lines, 5)
-        self.assertEqual(c.line_labels, tuple(range(5)))
+        self.assertEqual(c.line_labels, tuple(str(i) for i in range(5)))
 
         c = circuit.Circuit(layer_labels=[], num_lines=5)
         self.assertEqual(c.depth, 0)
         self.assertEqual(c.size, 0)
         self.assertEqual(c.num_lines, 5)
-        self.assertEqual(c.line_labels, tuple(range(5)))
+        self.assertEqual(c.line_labels, tuple(str(i) for i in range(5)))
 
     def test_quil_string_helpers(self):
         # Test the helper functions for creating quil strings.
@@ -118,12 +118,12 @@ class CircuitTester(BaseCase):
     def test_expand_and_factorize_circuitlabel(self):
         c = circuit.Circuit(None, stringrep='Gi(Gx:1)^2', num_lines=3, editable=True, expand_subcircuits=False)
         c[1, 0] = "Gx"
-        self.assertEqual(c.tup, ('Gi', (CircuitLabel('', [('Gx', 1)], (1,), 2), ('Gx', 0))) + ('@', 0, 1, 2))
+        self.assertEqual(c.tup, ('Gi', (CircuitLabel('', [('Gx', 1)], (1,), 2), ('Gx', 0))) + ('@', '0', '1', '2'))
 
         c_expanded = c.expand_subcircuits()
         c.expand_subcircuits_inplace()
         self.assertEqual(c, c_expanded)
-        self.assertEqual(c.tup, ('Gi', (('Gx', 0), ('Gx', 1)), ('Gx', 1)) + ('@', 0, 1, 2))
+        self.assertEqual(c.tup, ('Gi', (('Gx', 0), ('Gx', 1)), ('Gx', 1)) + ('@', '0', '1', '2'))
         self.assertEqual(c, ('Gi', (('Gx', 0), ('Gx', 1)), ('Gx', 1)))   # `c` compares vs. labels when RHS is not a Circuit
 
         c2 = circuit.Circuit(None, stringrep='GiGxGxGxGxGy', editable=True)
@@ -152,23 +152,21 @@ class CircuitTester(BaseCase):
         self.assertEqual(['Gi' in layer for layer in c], [False, True])
 
     def test_circuit_str_is_updated(self):
-        #Test that .str is updated
+        #Test that .str is generated canonically on demand without a _str cache
         c = circuit.Circuit(None, stringrep="GxGx(GyGiGi)^2", editable=True)
-        self.assertTrue(c._str is None)
-        self.assertEqual(c.str, "GxGxGyGiGiGyGiGi")
+        self.assertFalse(hasattr(c, '_str'))
+        self.assertEqual(c.str, "GxGxGyGiGiGyGiGi@(*)")
 
         c.delete_layers(slice(1, 4))
-        self.assertTrue(c._str is None)
-        self.assertEqual(c.str, "GxGiGyGiGi")
+        self.assertEqual(c.str, "GxGiGyGiGi@(*)")
         c.done_editing()
-        self.assertEqual(c.str, "GxGiGyGiGi")
+        self.assertEqual(c.str, "GxGiGyGiGi@(*)")
 
         c = circuit.Circuit('Gi')
         c = c.copy(editable=True)
-        self.assertEqual(c.str, "Gi")
+        self.assertEqual(c.str, "Gi@(*)")
         c.replace_gatename_inplace('Gi', 'Gx')
-        self.assertTrue(c._str is None)
-        self.assertEqual(c.str, "Gx")
+        self.assertEqual(c.str, "Gx@(*)")
 
     def test_circuit_exponentiation(self):
         circuit.Circuit.default_expand_subcircuits = False
@@ -191,7 +189,7 @@ class CircuitTester(BaseCase):
         c = c1.copy()
         c[1, 0:2] = c2.to_label(nreps=2)
 
-        tup = ('Gi', ('', (0, 1), 2, (('Gx', 0), ('Gx', 1)), ('Gy', 1)), ()) + ('@', 0, 1, 2, 3)
+        tup = ('Gi', ('', (0, 1), 2, (('Gx', 0), ('Gx', 1)), ('Gy', 1)), ()) + ('@', '0', '1', '2', '3')
         self.assertEqual(c.tup, tup)  # can't compare with `c` b/c comparison with non-Circuits compares against labels only
         self.assertEqual(c.num_layers, 3)
         self.assertEqual(c.depth, 6)
@@ -202,7 +200,7 @@ class CircuitTester(BaseCase):
 
         c = c1.copy()
         c[1, 0:2] = c2  # special behavior: c2 is converted to a label to cram it into a single layer
-        self.assertEqual(c.tup, ('Gi', ('', (0, 1), 1, (('Gx', 0), ('Gx', 1)), ('Gy', 1)), ()) + ('@', 0, 1, 2, 3))
+        self.assertEqual(c.tup, ('Gi', ('', (0, 1), 1, (('Gx', 0), ('Gx', 1)), ('Gy', 1)), ()) + ('@', '0', '1', '2', '3'))
         self.assertEqual(c, ('Gi', ('', (0, 1), 1, (('Gx', 0), ('Gx', 1)), ('Gy', 1)), ()))
         self.assertEqual(c.num_layers, 3)
         self.assertEqual(c.depth, 4)
@@ -214,7 +212,7 @@ class CircuitTester(BaseCase):
 
         c = c1.copy()
         c[(1, 2), 0:2] = c2  # writes into described block
-        self.assertEqual(c.tup, ('Gi', (('Gx', 0), ('Gx', 1)), ('Gy', 1)) + ('@', 0, 1, 2, 3))
+        self.assertEqual(c.tup, ('Gi', (('Gx', 0), ('Gx', 1)), ('Gy', 1)) + ('@', '0', '1', '2', '3'))
         self.assertEqual(c, ('Gi', (('Gx', 0), ('Gx', 1)), ('Gy', 1)))
         self.assertEqual(c.num_layers, 3)
         self.assertEqual(c.depth, 3)
@@ -225,7 +223,7 @@ class CircuitTester(BaseCase):
 
         c = c1.copy()
         c[(1, 2), 0:2] = c2.to_label().components  # same as above, but more roundabout
-        self.assertEqual(c.tup, ('Gi', (('Gx', 0), ('Gx', 1)), ('Gy', 1)) + ('@', 0, 1, 2, 3))
+        self.assertEqual(c.tup, ('Gi', (('Gx', 0), ('Gx', 1)), ('Gy', 1)) + ('@', '0', '1', '2', '3'))
         self.assertEqual(c, ('Gi', (('Gx', 0), ('Gx', 1)), ('Gy', 1)))
         self.assertEqual(c.num_layers, 3)
         self.assertEqual(c.depth, 3)
@@ -237,7 +235,7 @@ class CircuitTester(BaseCase):
     def test_replace_with_idling_line(self):
         c = circuit.Circuit([('Gcnot', 0, 1)], editable=True)
         c.replace_with_idling_line_inplace(0)
-        self.assertEqual(c.tup, ((),) + ('@', 0, 1))
+        self.assertEqual(c.tup, ((),) + ('@', '0', '1'))
         self.assertEqual(c, ((),))
 
     def test_to_pythonstr(self):
@@ -364,7 +362,7 @@ class CircuitMethodTester(BaseCase):
     def test_set_occurrence(self):
         # Test setting occurrence id on an editable circuit
         self.c.occurrence = 123
-        self.assertEqual(self.c.occurrence, 123)
+        self.assertEqual(self.c.occurrence, '123')
 
         # Test that setting occurrence id on a non-editable circuit raises an AssertionError
         non_editable_circuit = circuit.Circuit(layer_labels=self.labels, line_labels=['Q0', 'Q1'], editable=False)
@@ -545,14 +543,14 @@ class CircuitMethodTester(BaseCase):
     def test_map_state_space_labels_inplace(self):
         # Test we can change the labels of the lines.
         self.c.map_state_space_labels_inplace({'Q0': 0, 'Q1': 1})
-        self.assertEqual(self.c.line_labels, (0, 1))
+        self.assertEqual(self.c.line_labels, ('0', '1'))
         self.assertEqual(self.c[0, 0].qubits[0], 0)
 
     def test_reorder_lines(self):
         # Check we can re-order wires
         self.c.map_state_space_labels_inplace({'Q0': 0, 'Q1': 1})
         self.c.reorder_lines_inplace([1, 0])
-        self.assertEqual(self.c.line_labels, (1, 0))
+        self.assertEqual(self.c.line_labels, ('1', '0'))
 
     def test_append_and_delete_idling_lines(self):
         # Test deleting and inserting idling wires.
@@ -641,7 +639,7 @@ class CircuitMethodTester(BaseCase):
 
         c_no_labels = circuit.Circuit('Gx')
         self.assertEqual(c_no_labels.layerstr, 'Gx')
-        self.assertEqual(c_no_labels.linesstr, None)
+        self.assertEqual(c_no_labels.linesstr, '(*)')
 
 
     def test_compress_depth(self):
@@ -1482,7 +1480,7 @@ class CircuitOperationTester(BaseCase):
         #Make sure that when we add to a circuit via a label
         #that the line labels are expanded when necessary.
         c = circuit.Circuit([Label('Gy',0)], line_labels=(0,)) + (Label('Gy',1),)
-        self.assertEqual(c.line_labels, (0,1))
+        self.assertEqual(c.line_labels, ('0', '1'))
 
     def test_clear(self):
         c = self.s1.copy(editable=True)
@@ -1546,18 +1544,18 @@ class CircuitBugfixRegressionTester(BaseCase):
     def test_map_state_space_labels_inplace_with_callable(self):
         # regression test for issue #763
         c = circuit.Circuit("Gx:0Gy:1@(0,1)", editable=True)
-        c.map_state_space_labels_inplace(lambda ll: ll + 10)
+        c.map_state_space_labels_inplace(lambda ll: int(ll) + 10)
         c.done_editing()
-        self.assertEqual(c.line_labels, (10, 11))
+        self.assertEqual(c.line_labels, ('10', '11'))
         self.assertEqual(c, circuit.Circuit("Gx:10Gy:11@(10,11)"))
 
     def test_map_state_space_labels_with_callable_matches_inplace(self):
         # issue #763: the non-inplace variant already handled callables; the
         # fixed inplace variant must agree with it
         c = circuit.Circuit("Gx:0Gy:1@(0,1)")
-        mapped = c.map_state_space_labels(lambda ll: ll + 10)
+        mapped = c.map_state_space_labels(lambda ll: int(ll) + 10)
         c2 = c.copy(editable=True)
-        c2.map_state_space_labels_inplace(lambda ll: ll + 10)
+        c2.map_state_space_labels_inplace(lambda ll: int(ll) + 10)
         c2.done_editing()
         self.assertEqual(mapped, c2)
 
@@ -1581,9 +1579,9 @@ class CircuitBugfixRegressionTester(BaseCase):
         # CircuitLabel's own sslbls and its subcircuit's sslbls both map
         cl = CircuitLabel('Gbox', (Label('Gx', 0), Label('Gy', 0)), (0,))
         c = circuit.Circuit([cl], line_labels=(0,), editable=True, expand_subcircuits=False)
-        c.map_state_space_labels_inplace(lambda ll: ll + 10)
+        c.map_state_space_labels_inplace(lambda ll: int(ll) + 10)
         c.done_editing()
-        self.assertEqual(c.line_labels, (10,))
+        self.assertEqual(c.line_labels, ('10',))
         self.assertIsInstance(c[0], CircuitLabel)
         self.assertEqual(c[0].sslbls, (10,))
         self.assertEqual(c[0].components, (Label('Gx', 10), Label('Gy', 10)))
@@ -1620,7 +1618,7 @@ class CircuitBugfixRegressionTester(BaseCase):
         c = circuit.Circuit("Gx:0@(0)", editable=True)
         c.tensor_circuit_inplace(circuit.Circuit("Gy:1@(1)"), line_order=[1, 0])
         c.done_editing()
-        self.assertEqual(c.line_labels, (1, 0))
+        self.assertEqual(c.line_labels, ('1', '0'))
         self.assertEqual(c[0, 0], Label('Gx', 0))
         self.assertEqual(c[0, 1], Label('Gy', 1))
 
@@ -1629,7 +1627,7 @@ class CircuitBugfixRegressionTester(BaseCase):
         c = circuit.Circuit("Gx:0@(0)", editable=True)
         c.tensor_circuit_inplace(circuit.Circuit("Gy:1@(1)"), line_order=(1, 0))
         c.done_editing()
-        self.assertEqual(c.line_labels, (1, 0))
+        self.assertEqual(c.line_labels, ('1', '0'))
 
     def test_tensor_circuit_noninplace(self):
         # context pin: first direct test of the copy-returning tensor_circuit
@@ -1661,7 +1659,7 @@ class CircuitBugfixRegressionTester(BaseCase):
         c = circuit.Circuit("Gx@(0)", editable=True)
         c.tensor_circuit_inplace(circuit.Circuit((), line_labels=(1,)))
         c.done_editing()
-        self.assertEqual(c.line_labels, (0, 1))
+        self.assertEqual(c.line_labels, ('0', '1'))
 
     def test_tensor_circuit_implicit_idle_beyond_insertee_depth_ok(self):
         # review follow-up for issue #762: implicit-sslbls labels in layers the
@@ -1678,7 +1676,7 @@ class CircuitBugfixRegressionTester(BaseCase):
         c = circuit.Circuit([('Gx', 0), (), ('Gy', 0)], line_labels=(0,), editable=True)
         c.tensor_circuit_inplace(circuit.Circuit("Gz:1@(1)"))
         c.done_editing()
-        self.assertEqual(c.line_labels, (0, 1))
+        self.assertEqual(c.line_labels, ('0', '1'))
         self.assertEqual(c.depth, 3)
 
     def test_tensor_circuit_tail_padding_with_idles_ok(self):
@@ -1687,7 +1685,7 @@ class CircuitBugfixRegressionTester(BaseCase):
         c1.tensor_circuit_inplace(c2, idle_gate_name='Gi')
         c1.done_editing()
         self.assertEqual(c1.depth, 3)
-        self.assertEqual(c1.line_labels, (0, 1))
+        self.assertEqual(c1.line_labels, ('0', '1'))
         # Layer 0: Gx:0, Gy:1 (concatenated)
         # Layer 1: Gy:1, Gi:0 (padded with explicit Gi:0)
         # Layer 2: Gy:1, Gi:0 (padded with explicit Gi:0)
@@ -1701,7 +1699,7 @@ class CircuitBugfixRegressionTester(BaseCase):
         c1_long.tensor_circuit_inplace(c2_short, idle_gate_name='Gi')
         c1_long.done_editing()
         self.assertEqual(c1_long.depth, 3)
-        self.assertEqual(c1_long.line_labels, (1, 0))
+        self.assertEqual(c1_long.line_labels, ('1', '0'))
         self.assertEqual(c1_long[0], Label([('Gx', 0), ('Gy', 1)]))
         self.assertEqual(c1_long[1], Label([('Gi', 0), ('Gy', 1)]))
         self.assertEqual(c1_long[2], Label([('Gi', 0), ('Gy', 1)]))
@@ -1728,7 +1726,7 @@ class CircuitBugfixRegressionTester(BaseCase):
         # were tuple('auto') == ('a', 'u', 't', 'o')
         c = circuit.Circuit("[Gx:0Gy:1][Gz:1]@(0,1)")
         sub = c.extract_labels(layers=slice(0, 2), lines=(1,), strict=False)
-        self.assertEqual(sub.line_labels, (1,))
+        self.assertEqual(sub.line_labels, ('1',))
         self.assertEqual(sub[0], Label('Gy', 1))
         self.assertEqual(sub[1], Label('Gz', 1))
 
@@ -1759,7 +1757,7 @@ class CircuitBugfixRegressionTester(BaseCase):
         # layers with no intersecting labels come back empty
         c = circuit.Circuit("[Gcnot:0:1][Gz:1]@(0,1,2)")
         sub = c.extract_labels(layers=slice(0, 2), lines=(0,), strict=False)
-        self.assertEqual(sub.line_labels, (0, 1))
+        self.assertEqual(sub.line_labels, ('0', '1'))
         self.assertEqual(sub[0], Label('Gcnot', (0, 1)))
         self.assertEqual(sub[1], Label(()))
 
@@ -1778,7 +1776,7 @@ class CircuitBugfixRegressionTester(BaseCase):
         # result covers all of the parent's lines
         c = circuit.Circuit([('Gx', 0), 'Gi'], line_labels=(0, 1))
         sub = c.extract_labels(layers=slice(0, 2), lines=(0,), strict=False)
-        self.assertEqual(sub.line_labels, (0, 1))
+        self.assertEqual(sub.line_labels, ('0', '1'))
         self.assertEqual(sub, c)
 
     def test_extract_labels_strict_behavior_unchanged(self):
@@ -1786,7 +1784,7 @@ class CircuitBugfixRegressionTester(BaseCase):
         # __getitem__) drops straddling labels and keeps the requested lines
         c = circuit.Circuit("[Gcnot:0:1][Gz:1]@(0,1)")
         sub = c.extract_labels(layers=slice(0, 2), lines=(1,))
-        self.assertEqual(sub.line_labels, (1,))
+        self.assertEqual(sub.line_labels, ('1',))
         self.assertEqual(sub[0], Label(()))
         self.assertEqual(sub[1], Label('Gz', 1))
 
@@ -1952,35 +1950,14 @@ class CircuitBugfixRegressionTester(BaseCase):
     # are the near-misses: same length but different content, and right content but
     # wrong length in either direction.
 
-    def test_str_setter_rejects_same_length_mismatch(self):
-        c = circuit.Circuit("GxGy@(0)", editable=True)
-        with self.assertRaisesRegex(ValueError, r"doesn't evaluate to GxGy@\(0\)"):
-            c.str = "GxGz@(0)"
-
-    def test_str_setter_rejects_truncated_string(self):
-        # #761: zip stopped at the shorter sequence, so this was silently accepted
-        # and the circuit then reported .str == 'Gx@(0)' while len(c) == 2
-        c = circuit.Circuit("GxGy@(0)", editable=True)
-        with self.assertRaisesRegex(ValueError, r"evaluates to 1 layer\(s\).*number of layers \(2\)"):
-            c.str = "Gx@(0)"
-        self.assertEqual(c.str, "GxGy@(0)")
-
-    def test_str_setter_rejects_extended_string(self):
-        # #761, the other direction: zip also stopped at self._labels
-        c = circuit.Circuit("GxGy@(0)", editable=True)
-        with self.assertRaisesRegex(ValueError, r"evaluates to 3 layer\(s\).*number of layers \(2\)"):
-            c.str = "GxGyGz@(0)"
-        self.assertEqual(c.str, "GxGy@(0)")
-
-    def test_str_setter_accepts_exact_match(self):
-        c = circuit.Circuit("GxGy@(0)", editable=True)
-        c.str = "GxGy@(0)"
-        self.assertEqual(c.str, "GxGy@(0)")
-
-    def test_str_setter_refuses_static_circuit(self):
-        c = circuit.Circuit("GxGy@(0)")
-        with self.assertRaisesRegex(AssertionError, "Cannot edit a read-only circuit"):
-            c.str = "GxGy@(0)"
+    def test_str_is_read_only(self):
+        # Cached _str was dropped; .str is always generated canonically and has no setter.
+        c_edit = circuit.Circuit("GxGy@(0)", editable=True)
+        with self.assertRaises(AttributeError):
+            c_edit.str = "GxGy@(0)"
+        c_static = circuit.Circuit("GxGy@(0)")
+        with self.assertRaises(AttributeError):
+            c_static.str = "GxGy@(0)"
 
 
 class CircuitDepthVsNumLayersTester(BaseCase):
@@ -1993,11 +1970,8 @@ class CircuitDepthVsNumLayersTester(BaseCase):
 
     @staticmethod
     def _boxed_circuit():
-        # a box survives into the static form only via the editable path; constructing
-        # `Circuit([cl], ...)` directly flattens it (default_expand_subcircuits is True)
         sub = circuit.Circuit([Label('Gcnot', (0, 1))] * 5, line_labels=(0, 1))
-        c = circuit.Circuit([sub.to_label(nreps=3)], line_labels=(0, 1), editable=True)
-        c.done_editing()
+        c = circuit.Circuit([sub.to_label(nreps=3)], line_labels=(0, 1), expand_subcircuits=False)
         return c
 
     def test_depth_and_num_layers_differ_for_a_retained_box(self):

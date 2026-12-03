@@ -1369,11 +1369,22 @@ class ExperimentDesign(_TreeNode, _MongoSerializable):
         return SimultaneousExperimentDesign.from_edesign(self)
 
     def _mapped_qubit_labels(self, mapper):
-        if self.qubit_labels in ("multiple", ('*',)):
+        from pygsti.circuits.circuitparser.constants import POVM_TARGET_DEFER
+        if self.qubit_labels in ("multiple", (POVM_TARGET_DEFER,)):
             mapped_qubit_labels = self.qubit_labels
+        elif isinstance(mapper, dict):
+            def _lookup(ql):
+                if ql in mapper:
+                    return mapper[ql]
+                s = str(ql)
+                if s in mapper:
+                    return mapper[s]
+                if s.isdigit() and int(s) in mapper:
+                    return mapper[int(s)]
+                raise KeyError(ql)
+            mapped_qubit_labels = tuple(_lookup(ql) for ql in self.qubit_labels)
         else:
-            mapped_qubit_labels = tuple([mapper[ql] for ql in self.qubit_labels]) if isinstance(mapper, dict) \
-                else tuple(map(mapper, self.qubit_labels))
+            mapped_qubit_labels = tuple(map(mapper, self.qubit_labels))
         return mapped_qubit_labels
 
     def map_qubit_labels(self, mapper):
@@ -2042,11 +2053,14 @@ class SimultaneousExperimentDesign(ExperimentDesign):
             actually_padded_msk = _np.zeros(len(edesigns), dtype=bool)
             padded_circuit_lists = [list() for des in edesigns]
             for subcircuits in zip(*circuits_per_edesign):
-                c = _circuits.Circuit(num_lines=0, editable=True)  # Creates a empty circuit over no wires
                 padded_subcircuits = pad(subcircuits, actually_padded_msk)  # updates actually_padded array
-                for subc in padded_subcircuits:
-                    if subc is not None:
+                non_none = [subc for subc in padded_subcircuits if subc is not None]
+                if non_none:
+                    c = non_none[0].copy(editable=True)
+                    for subc in non_none[1:]:
                         c.tensor_circuit_inplace(subc)
+                else:
+                    c = _circuits.Circuit([], line_labels=qubit_labels, editable=True)
                 c.line_labels = qubit_labels
                 c.done_editing()
                 tensored_circuits.append(c)
@@ -2089,9 +2103,9 @@ class SimultaneousExperimentDesign(ExperimentDesign):
 
         all_circuits = self.all_circuits_needing_data
         qubit_ordering = all_circuits[0].line_labels  # first circuit in *this* edesign determines qubit order
-        qubit_index = {qlabel: i for i, qlabel in enumerate(qubit_ordering)}
+        qubit_index = {str(qlabel): i for i, qlabel in enumerate(qubit_ordering)}
         sub_design = self[qubit_labels]
-        qubit_indices = [qubit_index[ql] for ql in qubit_labels]  # order determined by first circuit (see above)
+        qubit_indices = [qubit_index[str(ql)] for ql in qubit_labels]  # order determined by first circuit (see above)
 
         if isinstance(dataset, dict):  # then do filtration "element-wise"
             filtered_ds = {k: _data.filter_dataset(ds, qubit_labels, qubit_indices) for k, ds in dataset.items()}

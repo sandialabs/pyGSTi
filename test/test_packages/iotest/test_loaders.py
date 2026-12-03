@@ -71,7 +71,7 @@ class LoadersTester(IOBase):
         circuit_list = io_gen.circuit_list
 
         self.assertEqual(circuit_list, circuit_list2)
-        self.assertEqual(python_circuit_list[2], 'GxGy')
+        self.assertEqual(python_circuit_list[2], 'GxGy@(*)')
 
     def test_load_model(self):
         model = io_gen.std_model

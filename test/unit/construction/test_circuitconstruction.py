@@ -62,41 +62,41 @@ class CircuitConstructionTester(BaseCase):
 
         gateStrings1 = cc.create_circuits("f0+germ*e+f1", f0=fids, f1=fids,
                                               germ=germs, e=2, order=["germ", "f0", "f1"])
-        expected1 = ["Gf0(G0)^2Gf0",
-                     "Gf0(G0)^2Gf1",
-                     "Gf1(G0)^2Gf0",
-                     "Gf1(G0)^2Gf1",
-                     "Gf0(G1aG1b)^2Gf0",
-                     "Gf0(G1aG1b)^2Gf1",
-                     "Gf1(G1aG1b)^2Gf0",
-                     "Gf1(G1aG1b)^2Gf1"]
+        expected1 = ["Gf0G0G0Gf0@(*)",
+                     "Gf0G0G0Gf1@(*)",
+                     "Gf1G0G0Gf0@(*)",
+                     "Gf1G0G0Gf1@(*)",
+                     "Gf0G1aG1bG1aG1bGf0@(*)",
+                     "Gf0G1aG1bG1aG1bGf1@(*)",
+                     "Gf1G1aG1bG1aG1bGf0@(*)",
+                     "Gf1G1aG1bG1aG1bGf1@(*)"]
         self.assertEqual([x.str for x in gateStrings1], expected1)
 
         gateStrings2 = cc.create_circuits("f0+T(germ,N)+f1", f0=fids, f1=fids,
                                               germ=germs, N=3, T=cc.repeat_and_truncate,
                                               order=["germ", "f0", "f1"])
-        expected2 = ["Gf0G0G0G0Gf0",
-                     "Gf0G0G0G0Gf1",
-                     "Gf1G0G0G0Gf0",
-                     "Gf1G0G0G0Gf1",
-                     "Gf0G1aG1bG1aGf0",
-                     "Gf0G1aG1bG1aGf1",
-                     "Gf1G1aG1bG1aGf0",
-                     "Gf1G1aG1bG1aGf1"]
+        expected2 = ["Gf0G0G0G0Gf0@(*)",
+                     "Gf0G0G0G0Gf1@(*)",
+                     "Gf1G0G0G0Gf0@(*)",
+                     "Gf1G0G0G0Gf1@(*)",
+                     "Gf0G1aG1bG1aGf0@(*)",
+                     "Gf0G1aG1bG1aGf1@(*)",
+                     "Gf1G1aG1bG1aGf0@(*)",
+                     "Gf1G1aG1bG1aGf1@(*)"]
         self.assertEqual([x.str for x in gateStrings2], expected2)
 
         gateStrings3 = cc.create_circuits("f0+T(germ,N)+f1", f0=fids, f1=fids,
                                               germ=germs, N=3,
                                               T=cc.repeat_with_max_length,
                                               order=["germ", "f0", "f1"])
-        expected3 = ["Gf0(G0)^3Gf0",
-                     "Gf0(G0)^3Gf1",
-                     "Gf1(G0)^3Gf0",
-                     "Gf1(G0)^3Gf1",
-                     "Gf0(G1aG1b)Gf0",
-                     "Gf0(G1aG1b)Gf1",
-                     "Gf1(G1aG1b)Gf0",
-                     "Gf1(G1aG1b)Gf1"]
+        expected3 = ["Gf0G0G0G0Gf0@(*)",
+                     "Gf0G0G0G0Gf1@(*)",
+                     "Gf1G0G0G0Gf0@(*)",
+                     "Gf1G0G0G0Gf1@(*)",
+                     "Gf0G1aG1bGf0@(*)",
+                     "Gf0G1aG1bGf1@(*)",
+                     "Gf1G1aG1bGf0@(*)",
+                     "Gf1G1aG1bGf1@(*)"]
         self.assertEqual([x.str for x in gateStrings3], expected3)
 
     def test_truncate_methods(self):

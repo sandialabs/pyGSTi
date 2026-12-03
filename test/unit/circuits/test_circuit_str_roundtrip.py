@@ -148,7 +148,7 @@ class CircuitStrRoundtripTester(BaseCase):
         c = Circuit('Gz~', editable=True)
         c.done_editing()
         self.assertEqual(c.compilable_layer_indices, (0,))
-        self.assertEqual(c.str, 'Gz~')
+        self.assertEqual(c.str, 'Gz~@(*)')
         self.assertEqual(Circuit(c.str), c)
 
     def test_sum_of_all_compilable_circuits_roundtrips(self):

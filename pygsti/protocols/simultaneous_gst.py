@@ -393,7 +393,8 @@ class SimultaneousGSTDesign(GateSetTomographyDesign):
             patch: [tuple(mapper_func(q) for q in edge) for edge in edge_set]
             for patch, edge_set in self.color_patches.items()
         }
-        mapped_circuit_lists = [[c.map_state_space_labels(mapper) for c in circuit_list]
+        circuit_mapper = dict(zip(self.vertices, mapped_vertices))
+        mapped_circuit_lists = [[c.map_state_space_labels(circuit_mapper) for c in circuit_list]
                                 for circuit_list in self.circuit_lists]
 
         if debug_check:

@@ -41,20 +41,20 @@ class CircuitIdentityContractTester(BaseCase):
 
     def test_tup_with_line_labels(self):
         c = Circuit('Gx:0Gy:1@(0,1)')
-        self.assertEqual(c.tup, (Label(('Gx', 0)), Label(('Gy', 1)), '@', 0, 1))
+        self.assertEqual(c.tup, (Label(('Gx', 0)), Label(('Gy', 1)), '@', '0', '1'))
 
     def test_tup_occurrence_without_line_labels(self):
         c = Circuit(['Gx', 'Gy'], occurrence=3)
-        self.assertEqual(c.tup, (Label('Gx'), Label('Gy'), '@', '@', 3))
+        self.assertEqual(c.tup, (Label('Gx'), Label('Gy'), '@', '*', '@', '3'))
 
     def test_tup_occurrence_with_line_labels(self):
         c = Circuit([('Gx', 0)], line_labels=(0,), occurrence=3)
-        self.assertEqual(c.tup, (Label(('Gx', 0)), '@', 0, '@', 3))
+        self.assertEqual(c.tup, (Label(('Gx', 0)), '@', '0', '@', '3'))
 
     def test_tup_compilable_indices(self):
         layer_list = [('Gx', 0), ('Gy', 0)]
         c = Circuit(layer_list, line_labels=(0,), compilable_layer_indices=(1,))
-        self.assertEqual(c.tup, (Label(('Gx', 0)), Label(('Gy', 0)), '@', 0, '__CMPLBL__', 1))
+        self.assertEqual(c.tup, (Label(('Gx', 0)), Label(('Gy', 0)), '@', '0', '__CMPLBL__', 1))
 
     def test_tup_compilable_indices_without_line_labels(self):
         c = Circuit(['Gx', 'Gy'], compilable_layer_indices=(1,))
@@ -64,7 +64,7 @@ class CircuitIdentityContractTester(BaseCase):
     def test_tup_full_grammar(self):
         layer_list = [('Gx', 0), ('Gy', 0)]
         c = Circuit(layer_list, line_labels=(0,), occurrence=2, compilable_layer_indices=(0,))
-        self.assertEqual(c.tup, (Label(('Gx', 0)), Label(('Gy', 0)), '@', 0, '@', 2, '__CMPLBL__', 0))
+        self.assertEqual(c.tup, (Label(('Gx', 0)), Label(('Gy', 0)), '@', '0', '@', '2', '__CMPLBL__', 0))
 
     def test_layertup_is_labels_alias_for_static(self):
         c = Circuit('Gx:0Gy:0@(0)')
@@ -207,19 +207,19 @@ class CircuitIdentityContractTester(BaseCase):
         self.assertEqual(len(c_tuple), 0)
         self.assertEqual(c_str, c_list)
         self.assertEqual(c_list, c_tuple)
-        self.assertEqual(c_str.str, '{}')
+        self.assertEqual(c_str.str, '{}@(*)')
         self.assertEqual(c_str.tup, ())
 
     def test_empty_circuit_with_line_labels_keeps_suffix(self):
         c = Circuit('{}@(0,1)')
         self.assertEqual(len(c), 0)
-        self.assertEqual(c.tup, ('@', 0, 1))
+        self.assertEqual(c.tup, ('@', '0', '1'))
         self.assertEqual(c.str, '{}@(0,1)')
 
     def test_idle_layer_is_not_empty_circuit(self):
         c_idle = Circuit([Label(())])  # one explicit idle (empty) layer
         self.assertEqual(len(c_idle), 1)
-        self.assertEqual(c_idle.str, '[]')
+        self.assertEqual(c_idle.str, '[]@(*)')
         self.assertEqual(c_idle.tup, (Label(()),))
         self.assertNotEqual(c_idle, Circuit([]))
         self.assertEqual(Circuit('[]'), c_idle)  # '[]' parses to one empty layer
