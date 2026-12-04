@@ -1436,6 +1436,51 @@ class OpModel(Model):
         return split_circuit[0]
     
     
+    def _resolve_written_povm_lbl(self, povm_lbl, circuit_line_labels, primitive_povm_labels_set):
+        """
+        Normalize a circuit's trailing written POVM label under the unified line-label convention.
+
+        - Exact stored POVM label with explicit sslbls: kept as-is.
+        - `Mdefault:*` (`POVM_TARGET_DEFER`): resolves to bare `Label(name)` (full register, model order).
+        - Targetless `Mdefault`: resolves to bare `Label(name)` when `circuit_line_labels` is
+          `(POVM_TARGET_DEFER,)` or equals the model's single block in order; otherwise resolves
+          to `Label(name, matched_line_labels)` (marginal/permuted in line order).
+        - Targeting `Mdefault:<targets>`: resolves to bare `Label(name)` when targets equal the
+          model's single block in order; otherwise `Label(name, matched_targets)`.
+        """
+        from pygsti.circuits.circuitparser.constants import POVM_TARGET_DEFER
+        if povm_lbl in primitive_povm_labels_set and povm_lbl.sslbls is not None:
+            return povm_lbl
+        if povm_lbl.sslbls == (POVM_TARGET_DEFER,):
+            return _Label(povm_lbl.name)
+        if povm_lbl.sslbls is None:
+            matched = self._match_sslbls_to_state_space(circuit_line_labels)
+            if matched is None or matched == (POVM_TARGET_DEFER,):
+                return _Label(povm_lbl.name)
+            if self.state_space.num_tensor_product_blocks == 1:
+                block_labels = self.state_space.tensor_product_block_labels(0)
+                if matched == block_labels:
+                    return _Label(povm_lbl.name)
+                if self._sslbls_within_single_block(matched):
+                    return _Label(povm_lbl.name, matched)
+                raise ValueError(
+                    f"Circuit line labels {circuit_line_labels} are not a subset of model state space "
+                    f"{block_labels} for POVM {povm_lbl}."
+                )
+            return _Label(povm_lbl.name)
+        # Explicit targets on written POVM
+        matched = self._match_sslbls_to_state_space(povm_lbl.sslbls)
+        if self.state_space.num_tensor_product_blocks == 1:
+            block_labels = self.state_space.tensor_product_block_labels(0)
+            if matched == block_labels:
+                return _Label(povm_lbl.name)
+            if self._sslbls_within_single_block(matched):
+                return _Label(povm_lbl.name, matched)
+            raise ValueError(
+                f"POVM targets {povm_lbl.sslbls} are not a subset of model state space {block_labels}."
+            )
+        return _Label(povm_lbl.name, matched)
+
     def split_circuits(self, circuits, erroron=('prep', 'povm'), split_prep=True, split_povm=True):
         """
         Splits a circuit into prep_layer + op_layers + povm_layer components.
@@ -1487,6 +1532,7 @@ class OpModel(Model):
             primitive_povm_labels_tup = self.primitive_povm_labels
             primitive_prep_labels_set = set(primitive_prep_labels_tup)
             primitive_povm_labels_set = set(primitive_povm_labels_tup)
+            primitive_povm_names_set = {lbl.name for lbl in primitive_povm_labels_tup}
 
             split_circuits = []
             for ckt in circuits:
@@ -1504,8 +1550,8 @@ class OpModel(Model):
                         prep_lbl = None
                         circuit = ckt  # no prep stripped; ops circuit is the whole circuit
 
-                if len(ckt) > 0 and ckt[-1] in primitive_povm_labels_set:
-                    povm_lbl = ckt[-1]
+                if len(ckt) > 0 and (ckt[-1] in primitive_povm_labels_set or ckt[-1].name in primitive_povm_names_set):
+                    povm_lbl = self._resolve_written_povm_lbl(ckt[-1], ckt._line_labels, primitive_povm_labels_set)
                     circuit = circuit[:-1] if circuit is not None else ckt[:-1]
                 elif default_povm_labels[ckt._line_labels] is not None:
                     povm_lbl = default_povm_labels[ckt._line_labels]
@@ -1544,18 +1590,19 @@ class OpModel(Model):
             #many times.
             primitive_povm_labels_tup = self.primitive_povm_labels
             primitive_povm_labels_set = set(primitive_povm_labels_tup)
+            primitive_povm_names_set = {lbl.name for lbl in primitive_povm_labels_tup}
 
             split_circuits = []
             for ckt in circuits:
-                if len(ckt) > 0 and ckt[-1] in primitive_povm_labels_set:
-                    povm_lbl = ckt[-1]
+                if len(ckt) > 0 and (ckt[-1] in primitive_povm_labels_set or ckt[-1].name in primitive_povm_names_set):
+                    povm_lbl = self._resolve_written_povm_lbl(ckt[-1], ckt._line_labels, primitive_povm_labels_set)
                     circuit = ckt[:-1]
                 elif default_povm_labels[ckt._line_labels] is not None:
                     povm_lbl = default_povm_labels[ckt._line_labels]
                     circuit = ckt
                 else:
                     if 'povm' in erroron and self._has_primitive_povms():
-                        raise ValueError("Cannot resolve POVM in %s" % str(circuit))
+                        raise ValueError("Cannot resolve POVM in %s" % str(ckt))
                     else: 
                         povm_lbl = None
                         circuit = ckt
@@ -1821,6 +1868,7 @@ class OpModel(Model):
         #many times.
         primitive_prep_labels = set(self.primitive_prep_labels)
         primitive_povm_labels = set(self.primitive_povm_labels)
+        primitive_povm_names = {lbl.name for lbl in primitive_povm_labels}
 
         #precompute unique default povm labels.
         unique_sslbls = set([ckt._line_labels for ckt in circuits])
@@ -1839,28 +1887,30 @@ class OpModel(Model):
             else:
                 current_prep_lbl_to_prepend = ()
 
-            if len(ckt) == 0 or (not ckt[-1] in primitive_povm_labels and not ckt[-1].name in primitive_povm_labels):
+            replace_trailing_povm = False
+            if len(ckt) == 0 or (not ckt[-1] in primitive_povm_labels and not ckt[-1].name in primitive_povm_names):
                 current_povm_lbl_to_append = (povm_lbl_to_append,) if povm_lbl_to_append is not None else default_povm_labels[ckt._line_labels]
                 if current_povm_lbl_to_append[0] is None: #if still None we have no default and raise an error.
                     raise ValueError(f"Missing POVM in {ckt.str} and there's no default!")
             else:
-                current_povm_lbl_to_append = ()
-            
+                resolved_povm = self._resolve_written_povm_lbl(ckt[-1], ckt._line_labels, primitive_povm_labels)
+                if resolved_povm != ckt[-1]:
+                    replace_trailing_povm = True
+                    current_povm_lbl_to_append = (resolved_povm,)
+                else:
+                    current_povm_lbl_to_append = ()
+
+            base_ckt = ckt[:-1] if replace_trailing_povm else ckt
             if return_split:
-                #we will almost always be in this case for standard usage, so hit this quickly.
                 if current_prep_lbl_to_prepend and current_povm_lbl_to_append:
-                    split_circuits.append((current_prep_lbl_to_prepend[0], ckt, current_povm_lbl_to_append[0]))
+                    split_circuits.append((current_prep_lbl_to_prepend[0], base_ckt, current_povm_lbl_to_append[0]))
                 elif current_prep_lbl_to_prepend and not current_povm_lbl_to_append:
-                    #for some reason this slice [:-1] returns the empty circuit when
-                    #ckt is length 1, so this looks to be alright from an IndexError perspective.
                     split_circuits.append((current_prep_lbl_to_prepend[0], ckt[:-1], ckt[-1]))
                 elif not current_prep_lbl_to_prepend and current_povm_lbl_to_append:
-                    #for some reason this slice [1:] returns the empty circuit when
-                    #ckt is length 1, so this looks to be alright from an IndexError perspective.
-                    split_circuits.append((ckt[0], ckt[1:], current_povm_lbl_to_append[0]))
+                    split_circuits.append((ckt[0], base_ckt[1:], current_povm_lbl_to_append[0]))
                 else:
                     split_circuits.append((ckt[0], ckt[1:-1], ckt[-1]))
-            comp_circuits.append(ckt.sandwich(current_prep_lbl_to_prepend, current_povm_lbl_to_append))
+            comp_circuits.append(base_ckt.sandwich(current_prep_lbl_to_prepend, current_povm_lbl_to_append))
         
         if return_split:
             return comp_circuits, split_circuits
@@ -2169,12 +2219,18 @@ class OpModel(Model):
         Label or None
         """
         from pygsti.circuits.circuitparser.constants import POVM_TARGET_DEFER
-        matched_sslbls = self._match_sslbls_to_state_space(sslbls)
-        if len(self._primitive_povm_label_dict) == 1 and \
-           (matched_sslbls is None or matched_sslbls == (POVM_TARGET_DEFER,) or self._sslbls_within_single_block(matched_sslbls)):
-            return next(iter(self._primitive_povm_label_dict.keys()))
-        else:
+        if len(self._primitive_povm_label_dict) != 1:
             return None
+        povm_lbl = next(iter(self._primitive_povm_label_dict.keys()))
+        matched_sslbls = self._match_sslbls_to_state_space(sslbls)
+        if matched_sslbls is None or matched_sslbls == (POVM_TARGET_DEFER,):
+            return povm_lbl
+        if not self._sslbls_within_single_block(matched_sslbls):
+            return None
+        block_labels = self.state_space.tensor_product_block_labels(0)
+        if matched_sslbls == block_labels:
+            return povm_lbl
+        return _Label(povm_lbl.name, matched_sslbls)
 
     def _sslbls_within_single_block(self, sslbls):
         """

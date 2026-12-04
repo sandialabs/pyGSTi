@@ -309,10 +309,13 @@ class ImplicitOpModel(_mdl.OpModel):
         if len(self.primitive_povm_labels) == 1:
             povm_name = next(iter(self.primitive_povm_labels)).name
             matched_sslbls = self._match_sslbls_to_state_space(sslbls)
-            if (self.state_space.num_tensor_product_blocks == 1
-                and (self.state_space.tensor_product_block_labels(0) == matched_sslbls
-                     or matched_sslbls == (POVM_TARGET_DEFER,))):
+            if (matched_sslbls is None
+                or matched_sslbls == (POVM_TARGET_DEFER,)
+                or (self.state_space.num_tensor_product_blocks == 1
+                    and self.state_space.tensor_product_block_labels(0) == matched_sslbls)):
                 return _Label(povm_name)  # because sslbls == all of model's sslbls
+            elif self.state_space.num_tensor_product_blocks == 1 and not self._sslbls_within_single_block(matched_sslbls):
+                return None
             else:
                 return _Label(povm_name, matched_sslbls)
         else:
@@ -332,12 +335,16 @@ class ImplicitOpModel(_mdl.OpModel):
         list
             A list of strings which label the POVM outcomes.
         """
+        from pygsti.circuits.circuitparser.constants import POVM_TARGET_DEFER
         for povmdict in self.povm_blks.values():
             if povm_lbl in povmdict:
                 return tuple(povmdict[povm_lbl].keys())
             if isinstance(povm_lbl, _Label) and povm_lbl.name in povmdict:
+                if povm_lbl.sslbls == (POVM_TARGET_DEFER,):
+                    return tuple(povmdict[povm_lbl.name].keys())
+                matched_sslbls = self._match_sslbls_to_state_space(povm_lbl.sslbls)
                 return tuple(_povm.MarginalizedPOVM(povmdict[povm_lbl.name],
-                                                    self.state_space, povm_lbl.sslbls).keys())
+                                                    self.state_space, matched_sslbls).keys())
 
         raise KeyError("No POVM labeled %s!" % str(povm_lbl))
 

@@ -1573,7 +1573,16 @@ class ExplicitOpModel(_mdl.OpModel):
         list
             A list of strings which label the POVM outcomes.
         """
-        return tuple(self.povms[povm_lbl].keys())
+        from pygsti.circuits.circuitparser.constants import POVM_TARGET_DEFER
+        if povm_lbl in self.povms:
+            return tuple(self.povms[povm_lbl].keys())
+        if isinstance(povm_lbl, _Label) and povm_lbl.name in self.povms:
+            if povm_lbl.sslbls == (POVM_TARGET_DEFER,):
+                return tuple(self.povms[povm_lbl.name].keys())
+            matched_sslbls = self._match_sslbls_to_state_space(povm_lbl.sslbls)
+            return tuple(_povm.MarginalizedPOVM(self.povms[povm_lbl.name],
+                                                self.state_space, matched_sslbls).keys())
+        raise KeyError("No POVM labeled %s!" % str(povm_lbl))
 
     def _member_labels_for_instrument(self, inst_lbl):
         """
@@ -1948,8 +1957,27 @@ class ExplicitLayerRules(_LayerRules):
         -------
         POVM or POVMEffect
         """
-        if layerlbl in caches['povm-layers']: return caches['povm-layers'][layerlbl]
-        return model.povms[layerlbl]  # don't cache this - it's not a new operator
+        from pygsti.circuits.circuitparser.constants import POVM_TARGET_DEFER
+        if layerlbl in caches['povm-layers']:
+            return caches['povm-layers'][layerlbl]
+        if layerlbl in model.povms:
+            return model.povms[layerlbl]
+        if isinstance(layerlbl, _Label) and layerlbl.name in model.povms:
+            if layerlbl.sslbls == (POVM_TARGET_DEFER,):
+                return model.povms[layerlbl.name]
+            matched_sslbls = model._match_sslbls_to_state_space(layerlbl.sslbls)
+            return _povm.MarginalizedPOVM(model.povms[layerlbl.name], model.state_space, matched_sslbls)
+        povmName = _ot.effect_label_to_povm(layerlbl)
+        if povmName in model.povms:
+            if layerlbl.sslbls == (POVM_TARGET_DEFER,):
+                simplified = model.povms[povmName].simplify_effects(_Label(povmName, layerlbl.sslbls))
+            else:
+                matched_sslbls = model._match_sslbls_to_state_space(layerlbl.sslbls)
+                mpovm = _povm.MarginalizedPOVM(model.povms[povmName], model.state_space, matched_sslbls)
+                simplified = mpovm.simplify_effects(_Label(povmName, layerlbl.sslbls))
+            caches['povm-layers'].update(simplified)
+            return caches['povm-layers'][layerlbl]
+        raise KeyError("Could not build povm/effect for %s!" % str(layerlbl))
 
     def operation_layer_operator(self, model, layerlbl, caches):
         """

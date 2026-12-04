@@ -820,27 +820,60 @@ class ModelEquivalenceTester(BaseCase):
         self.check_model(mdl_cloud)
 
 class DefaultPOVMOnSubsetOfLinesTester(BaseCase):
-    # Issue #721: a circuit on a strict subset of a model's lines had no default
-    # POVM, even when the model has a single POVM that applies to it.
+    # Issues #721 and #998: a circuit on a strict subset of a model's lines resolves
+    # its default POVM to Mdefault:<line_labels> (matching ImplicitOpModel), while
+    # @(*) / Mdefault:* requests full-register model-order outcomes.
 
     def setUp(self):
         from pygsti.modelpacks import smq2Q_XYICNOT
         self.model = smq2Q_XYICNOT.target_model()
         self.circuit = Circuit([("Gypi2", 0), ("Gxpi2", 0)], line_labels=(0,))
 
-    def test_probabilities_match_explicit_povm(self):
-        explicit = Circuit([("Gypi2", 0), ("Gxpi2", 0), "Mdefault"], line_labels=(0,))
+    def test_probabilities_match_explicit_povm_and_defer_gives_full_width(self):
+        from pygsti.circuits import POVM_TARGET_DEFER
+        explicit_bare = Circuit([("Gypi2", 0), ("Gxpi2", 0), "Mdefault"], line_labels=(0,))
+        explicit_targeted = Circuit([("Gypi2", 0), ("Gxpi2", 0), ("Mdefault", 0)])
         probs = self.model.probabilities(self.circuit)
-        expected = self.model.probabilities(explicit)
-        self.assertEqual(set(probs.keys()), set(expected.keys()))
-        for outcome, p in expected.items():
-            self.assertAlmostEqual(probs[outcome], p)
+        self.assertEqual(set(probs.keys()), {('0',), ('1',)})
+        for other in (explicit_bare, explicit_targeted):
+            expected = self.model.probabilities(other)
+            self.assertEqual(set(probs.keys()), set(expected.keys()))
+            for outcome, p in expected.items():
+                self.assertAlmostEqual(probs[outcome], p)
 
-    def test_complete_and_split_use_the_single_povm(self):
+        # Deferring to the model (@(*) or Mdefault:*) yields full-width model-order outcomes
+        c_defer = Circuit([("Gypi2", 0), ("Gxpi2", 0)], line_labels=(POVM_TARGET_DEFER,))
+        c_mstar = Circuit([("Gypi2", 0), ("Gxpi2", 0), ("Mdefault", POVM_TARGET_DEFER)])
+        p_defer = self.model.probabilities(c_defer)
+        p_mstar = self.model.probabilities(c_mstar)
+        self.assertEqual(set(p_defer.keys()), {('00',), ('01',), ('10',), ('11',)})
+        self.assertEqual(set(p_mstar.keys()), set(p_defer.keys()))
+        for k in p_defer:
+            self.assertAlmostEqual(p_defer[k], p_mstar[k])
+        self.assertAlmostEqual(p_defer[('00',)] + p_defer[('01',)], probs[('0',)])
+        self.assertAlmostEqual(p_defer[('10',)] + p_defer[('11',)], probs[('1',)])
+
+    def test_complete_and_split_use_marginalized_povm_and_agree(self):
+        from pygsti.baseobjs import Label
+        from pygsti.circuits import POVM_TARGET_DEFER
         completed = self.model.complete_circuits([self.circuit])[0]
-        self.assertEqual(completed[-1], "Mdefault")
+        self.assertEqual(completed[-1], Label("Mdefault", (0,)))
         _, _, povm_lbl = self.model.split_circuits([self.circuit])[0]
-        self.assertEqual(povm_lbl, "Mdefault")
+        self.assertEqual(povm_lbl, Label("Mdefault", (0,)))
+
+        # split_circuits recognizes targeting POVMs by .name (agreeing with complete_circuits)
+        c_written = Circuit([("Gypi2", 0), ("Gxpi2", 0), ("Mdefault", 0)])
+        _, ops_ckt, povm_lbl_w = self.model.split_circuits([c_written])[0]
+        self.assertEqual(povm_lbl_w, Label("Mdefault", (0,)))
+        self.assertEqual(len(ops_ckt), 2)
+
+        # Mdefault:* resolves to bare Mdefault in both complete_circuits and split_circuits
+        c_mstar = Circuit([("Gypi2", 0), ("Gxpi2", 0), ("Mdefault", POVM_TARGET_DEFER)])
+        comp_star = self.model.complete_circuits([c_mstar])[0]
+        self.assertEqual(comp_star[-1], Label("Mdefault"))
+        _, ops_star, povm_star = self.model.split_circuits([c_mstar])[0]
+        self.assertEqual(povm_star, Label("Mdefault"))
+        self.assertEqual(len(ops_star), 2)
 
     def test_no_default_for_lines_outside_the_model(self):
         self.assertIsNone(self.model._default_primitive_povm_layer_lbl((2,)))
