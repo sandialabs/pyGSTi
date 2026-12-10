@@ -147,7 +147,7 @@ class NQNoiseConstructionTester(BaseCase):
 
     def test_cloudnoise_circuits_deprecation_warnings(self):
         pspec = _QubitProcessorSpec(2, ('Gxpi2', 'Gypi2', 'Gcnot', '{idle}'), geometry='line',
-                                    prep_names=('rhoInit',), nonstd_preps={'rhoInit': 'rho0'},
+                                    prep_names=('rhoinit',), nonstd_preps={'rhoinit': 'rho0'},
                                     povm_names=('Mreadout',), nonstd_povms={'Mreadout': 'Mz'})
         fids = [(), ('Gxpi2',), ('Gypi2',)]
 

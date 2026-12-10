@@ -75,19 +75,21 @@ def logspaced_prefix_circuits(
     to prefix all layers. The POVM is excluded from the prefix length.
     """
     assert base > 1
-    layers = c.layertup
-    suffix = ()
-    if layers:
-        last = layers[-1]
-        keep = (last.name.startswith('M') if povms_to_keep is None
-                else last in povms_to_keep or last.name in povms_to_keep)
-        if keep:
-            suffix = (last,)
-
     circuits = [c.copy(editable=editable)]
+    layers = c.layertup
+    if not layers:
+        return circuits
+
+    last = layers[-1]
+    if povms_to_keep is None:
+        keep = last.name.startswith('M')
+    else:
+        keep = last in povms_to_keep or last.name in povms_to_keep
+    suffix = (last,) if keep else ()
     length = int((len(layers) - len(suffix)) // base)
     while length > 0:
-        circuits.append(_Circuit(layers[:length] + suffix, line_labels=c.line_labels,
-                                 editable=editable, expand_subcircuits=False))
+        prefix = _Circuit(layers[:length] + suffix, line_labels=c.line_labels,
+                          editable=editable, expand_subcircuits=False)
+        circuits.append(prefix)
         length = int(length // base)
     return circuits
