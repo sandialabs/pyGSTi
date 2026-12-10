@@ -1023,20 +1023,53 @@ class ModelDatasetCircuitsStore(object):
 
             if self.outcome_count_by_circuit_cache is None:
                 #bulk compute the number of outcomes.
-                if isinstance(self.model, _OpModel) and self.split_circuits is not None:
-                    bulk_outcomes_list = self.model.bulk_circuit_outcomes(self.circuits, split_circuits=self.split_circuits)
+                if isinstance(self.model, _OpModel):
+                    if self.split_circuits is not None:
+                        bulk_outcomes_list = self.model.bulk_circuit_outcomes(
+                            self.circuits, split_circuits=self.split_circuits
+                        )
+                    elif getattr(self.layout, '_unique_complete_circuits', None) is not None:
+                        completed_circuits = [
+                            self.layout._unique_complete_circuits[self.layout._to_unique[i]]
+                            for i in range(len(self.circuits))
+                        ]
+                        bulk_outcomes_list = self.model.bulk_circuit_outcomes(
+                            self.circuits, completed_circuits=completed_circuits
+                        )
+                    else:
+                        bulk_outcomes_list = self.model.bulk_circuit_outcomes(self.circuits)
                     num_outcomes_list = [len(outcome_tup) for outcome_tup in bulk_outcomes_list]
                 else:
                     num_outcomes_list = [self.model.compute_num_outcomes(c) for c in self.circuits]
             else:
-                num_outcomes_list = []
-                for ckt in self.circuits:
+                num_outcomes_list = [None] * len(self.circuits)
+                missing_indices = []
+                missing_circuits = []
+                for idx, ckt in enumerate(self.circuits):
                     num_outcomes = self.outcome_count_by_circuit_cache.get(ckt, None)
-                    if num_outcomes is None:
-                        num_outcomes = self.model.compute_num_outcomes(ckt)
-                        #also add this to the cache, just in case it is later needed.
+                    if num_outcomes is not None:
+                        num_outcomes_list[idx] = num_outcomes
+                    else:
+                        missing_indices.append(idx)
+                        missing_circuits.append(ckt)
+                if missing_circuits:
+                    if isinstance(self.model, _OpModel):
+                        if getattr(self.layout, '_unique_complete_circuits', None) is not None:
+                            missing_comp = [
+                                self.layout._unique_complete_circuits[self.layout._to_unique[idx]]
+                                for idx in missing_indices
+                            ]
+                            missing_outcomes = self.model.bulk_circuit_outcomes(
+                                missing_circuits, completed_circuits=missing_comp
+                            )
+                        else:
+                            missing_outcomes = self.model.bulk_circuit_outcomes(missing_circuits)
+                        missing_counts = [len(o) for o in missing_outcomes]
+                    else:
+                        missing_counts = [self.model.compute_num_outcomes(c) for c in missing_circuits]
+                    for idx, ckt, num_outcomes in zip(missing_indices, missing_circuits, missing_counts):
                         self.outcome_count_by_circuit_cache[ckt] = num_outcomes
-                    num_outcomes_list.append(num_outcomes)
+                        num_outcomes_list[idx] = num_outcomes
 
             for i in range(len(self.circuits)):
                 indices = self.layout.indices_for_index(i)

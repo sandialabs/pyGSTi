@@ -262,20 +262,35 @@ class MapCOPALayout(_DistributableCOPALayout):
             unique_complete_circuits = model.complete_circuits(unique_circuits)
             split_circuits = model.split_circuits(unique_complete_circuits, split_prep=False)
         else:
-            unique_complete_circuits = []
-            for c in unique_circuits:
+            unique_complete_circuits = [None] * len(unique_circuits)
+            missing_comp_indices = []
+            missing_comp_circuits = []
+            for idx, c in enumerate(unique_circuits):
                 comp_ckt = self.completed_circuit_cache.get(c, None)
                 if comp_ckt is not None:
-                    unique_complete_circuits.append(comp_ckt)
+                    unique_complete_circuits[idx] = comp_ckt
                 else:
-                    unique_complete_circuits.append(model.complete_circuit(c))
-            split_circuits = []
-            for c, c_complete in zip(unique_circuits,unique_complete_circuits):
-                split_ckt = self.split_circuit_cache.get(c, None)
+                    missing_comp_indices.append(idx)
+                    missing_comp_circuits.append(c)
+            if missing_comp_circuits:
+                for idx, comp_ckt in zip(missing_comp_indices, model.complete_circuits(missing_comp_circuits)):
+                    unique_complete_circuits[idx] = comp_ckt
+
+            split_circuits = [None] * len(unique_circuits)
+            missing_split_indices = []
+            missing_split_circuits = []
+            for idx, (c, c_complete) in enumerate(zip(unique_circuits, unique_complete_circuits)):
+                split_ckt = self.split_circuit_cache.get(c, None) if self.split_circuit_cache is not None else None
                 if split_ckt is not None:
-                    split_circuits.append(split_ckt)
+                    split_circuits[idx] = split_ckt
                 else:
-                    split_circuits.append(model.split_circuit(c_complete, split_prep=False))
+                    missing_split_indices.append(idx)
+                    missing_split_circuits.append(c_complete)
+            if missing_split_circuits:
+                for idx, split_ckt in zip(
+                    missing_split_indices, model.split_circuits(missing_split_circuits, split_prep=False)
+                ):
+                    split_circuits[idx] = split_ckt
 
         #construct a map for the parameter dependence for each of the unique_complete_circuits.
         #returns a dictionary who's keys are the unique completed circuits, and whose

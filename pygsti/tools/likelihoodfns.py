@@ -259,13 +259,14 @@ def logl_per_circuit(model, dataset, circuits=None,
     from ..objectivefns import objectivefns as _objfns
     regularization = {'min_prob_clip': min_prob_clip, 'radius': radius} if poisson_picture \
         else {'min_prob_clip': min_prob_clip}  # non-poisson-pic logl has no radius
-    obj_max = _objfns._objfn(_objfns.MaxLogLFunction, model, dataset, circuits,
-                             mdc_store=mdc_store, method_names=('percircuit',),
-                             op_label_aliases=op_label_aliases, poisson_picture=poisson_picture)
     obj_cls = _objfns.PoissonPicDeltaLogLFunction if poisson_picture else _objfns.DeltaLogLFunction
     obj = _objfns._objfn(obj_cls, model, dataset, circuits,
                          regularization, {'prob_clip_interval': prob_clip_interval},
                          op_label_aliases, comm, mem_limit, ('percircuit',), (), mdc_store)
+    shared_store = mdc_store if mdc_store is not None else obj
+    obj_max = _objfns._objfn(_objfns.MaxLogLFunction, None, None, None,
+                             mdc_store=shared_store, method_names=('percircuit',),
+                             op_label_aliases=op_label_aliases, poisson_picture=poisson_picture)
 
     if wildcard:
         assert(poisson_picture), "Wildcard budgets can only be used with `poisson_picture=True`"

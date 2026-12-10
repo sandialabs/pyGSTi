@@ -1054,9 +1054,11 @@ class Circuit(object):
         assert(isinstance(x, tuple) and isinstance(y, tuple)), 'Only tuples of labels are currently supported by `sandwich` method.'
         combined_sandwich_labels = x + y
         assert(all([isinstance(l, _Label) for l in combined_sandwich_labels])), "Only Circuits and Label-tuples can be added to Circuits!"
-        new_line_labels = set(sum([l.sslbls for l in combined_sandwich_labels if l.sslbls is not None],
-                                  self._line_labels)) #trick for concatenating multiple tuples
-        new_line_labels = tuple(sorted(new_line_labels))
+        extra_sslbls = [q for l in combined_sandwich_labels if l.sslbls is not None for q in l.sslbls]
+        if not extra_sslbls or self._line_labels == ('*',):
+            new_line_labels = self._line_labels
+        else:
+            new_line_labels = tuple(dict.fromkeys(self._line_labels + tuple(extra_sslbls)))
         return Circuit._fastinit(x + self.layertup + y, new_line_labels, editable=False)
 
     def repeat(self, ntimes: int, expand: Union[Literal["default"], bool]="default") -> Circuit:

@@ -145,10 +145,15 @@ class CircuitOutcomeProbabilityArrayLayout(_NicelySerializable):
         -------
         CircuitOutcomeProbabilityArrayLayout
         """
+        from pygsti.models.model import OpModel as _OpModel
         circuits = circuits if isinstance(circuits, _CircuitList) else _CircuitList(circuits)
         unique_circuits, to_unique = cls._compute_unique_circuits(circuits)
-        unique_complete_circuits = [model.complete_circuit(c) for c in unique_circuits] \
-            if (model is not None) else unique_circuits[:]
+        if model is None:
+            unique_complete_circuits = unique_circuits[:]
+        elif isinstance(model, _OpModel):
+            unique_complete_circuits = model.complete_circuits(unique_circuits)
+        else:
+            unique_complete_circuits = [model.complete_circuit(c) for c in unique_circuits]
         ds_circuits = _lt.apply_aliases_to_circuits(unique_circuits, circuits.op_label_aliases)
 
         # Create a dict of the "present outcomes" of each circuit, defined as those outcomes
@@ -160,6 +165,10 @@ class CircuitOutcomeProbabilityArrayLayout(_NicelySerializable):
         # given in the dataset or by the op container.
         if dataset is not None:
             present_outcomes = {i: dataset[ds_c].outcomes for i, ds_c in enumerate(ds_circuits)}
+        elif isinstance(model, _OpModel):
+            present_outcomes = {i: outcomes for i, outcomes in enumerate(
+                model.bulk_circuit_outcomes(unique_circuits, completed_circuits=unique_complete_circuits)
+            )}
         else:
             present_outcomes = {i: model.circuit_outcomes(c) for i, c in enumerate(unique_circuits)}
 
@@ -765,6 +774,21 @@ class CircuitOutcomeProbabilityArrayLayout(_NicelySerializable):
         """
         for circuit, i in self._unique_circuit_index.items():
             yield self._element_indices[i], circuit, self._outcomes[i]
+
+    def iter_unique_complete_circuits(self):
+        """
+        Iterate over `(element_indices, complete_circuit, outcomes)` for each unique circuit.
+
+        Uses the already-completed circuit stored in `_unique_complete_circuits` when available,
+        falling back to the uncompleted unique circuit otherwise.
+
+        Returns
+        -------
+        generator
+        """
+        complete = self._unique_complete_circuits
+        for circuit, i in self._unique_circuit_index.items():
+            yield self._element_indices[i], (complete[i] if complete is not None else circuit), self._outcomes[i]
 
     def copy(self):
         """

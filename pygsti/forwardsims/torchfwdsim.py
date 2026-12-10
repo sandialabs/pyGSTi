@@ -129,8 +129,8 @@ class StatelessModelCircuitStore:
         povm_effect_orders = {}
         # ^ povm label -> the POVM's full effect-label sequence, which is the row order that
         #   the POVM classes' torch_base implementations stack effects in (povm.keys() order).
-        for _, circuit, outcomes in layout.iter_unique_circuits():
-            expanded_circuits = model.expand_instruments_and_separate_povm(circuit, outcomes)
+        for _, comp_circuit, outcomes in layout.iter_unique_complete_circuits():
+            expanded_circuits = model.expand_instruments_and_separate_povm(comp_circuit, outcomes)
             # A circuit containing instrument layer(s) expands to one SeparatePOVMCircuit per
             # combination of instrument-member outcomes; each becomes its own StatelessCircuit.  The
             # layout lays this circuit's outcomes out as the concatenation of the per-SPC outcome tuples

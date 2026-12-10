@@ -22,6 +22,7 @@ import scipy.optimize as _spo
 import scipy.stats as _stats
 
 from pygsti.baseobjs.profiler import DummyProfiler as _DummyProfiler
+from pygsti.baseobjs.label import Label as _Label
 from pygsti import models as _models
 from pygsti.baseobjs import VerbosityPrinter
 from pygsti.baseobjs.basis import BuiltinBasis, DirectSumBasis, BasisLike
@@ -176,7 +177,8 @@ def run_lgst(dataset, prep_fiducials, effect_fiducials, target_model, op_labels=
     for i in range(trunc): Pj[i, i] = 1.0
     Pjt = _np.transpose(Pj)         # shape = (trunc, K)
 
-    ABMat = _construct_ab(prep_fiducials, effect_fiducials, target_model, dataset, op_label_aliases)
+    ABMat = _construct_ab(prep_fiducials, effect_fiducials, target_model, dataset, op_label_aliases,
+                          povmLbls=povmLbls, povmLens=povmLens)
     # shape = (nESpecs, nRhoSpecs)
 
     U, s, V = _np.linalg.svd(ABMat, full_matrices=False)
@@ -211,7 +213,7 @@ def run_lgst(dataset, prep_fiducials, effect_fiducials, target_model, op_labels=
 
     for opLabel in op_labelsToEstimate:
         Xs = _construct_x_matrix(prep_fiducials, effect_fiducials, target_model, (opLabel,),
-                                 dataset, op_label_aliases)  # shape (nVariants, nESpecs, nRhoSpecs)
+                                 dataset, op_label_aliases, povmLbls=povmLbls, povmLens=povmLens)  # shape (nVariants, nESpecs, nRhoSpecs)
 
         X_ps = []
         for X in Xs:
@@ -264,7 +266,8 @@ def run_lgst(dataset, prep_fiducials, effect_fiducials, target_model, op_labels=
             # when using a sparse data set format it might not be the case
             # that all effect labels are present (only ones with non-zero counts are)
             # so return 0 for the fraction in that case.
-            rhoVec[eoff:eoff + povmLen, 0] = [dsRow_fractions.get((ol,),0) for ol in target_model.povms[povmLbl]]
+            rhoVec[eoff:eoff + povmLen, 0] = [dsRow_fractions.get((ol,), 0)
+                                              for ol in target_model._effect_labels_for_povm(povmLbl)]
             eoff += povmLen
         rhoVec_p = _np.dot(Pjt, _np.dot(Ud, rhoVec))  # truncate rhoVec => rhoVec', shape (trunc, 1)
         rhoVec_p = _np.dot(invABMat_p, rhoVec_p)
@@ -281,7 +284,11 @@ def run_lgst(dataset, prep_fiducials, effect_fiducials, target_model, op_labels=
         for i in range(guessTrunc): guessPj[i, i] = 1.0
         # guessPjt = _np.transpose(guessPj)         # shape = (guessTrunc, K)
 
-        AMat = _construct_a(effect_fiducials, guess_model_for_gauge)    # shape = (nESpecs, gsDim)
+        AMat = _construct_a(
+            effect_fiducials, guess_model_for_gauge,
+            povmLbls=povmLbls if guess_model_for_gauge is target_model else None,
+            povmLens=povmLens if guess_model_for_gauge is target_model else None,
+        )    # shape = (nESpecs, gsDim)
         # AMat_p = _np.dot( guessPjt, _np.dot(Ud, AMat)) #truncate Evec => Evec', shape (guessTrunc,gsDim) (square!)
 
         BMat = _construct_b(prep_fiducials, guess_model_for_gauge)  # shape = (gsDim, nRhoSpecs)
@@ -375,30 +382,44 @@ def run_lgst(dataset, prep_fiducials, effect_fiducials, target_model, op_labels=
     return lgstModel
 
 
+def _with_explicit_povm(model, ckt, povm_lbl):
+    if len(ckt) > 0 and model._is_primitive_povm_layer_lbl(ckt[-1]):
+        if ckt[-1] == povm_lbl:
+            return ckt
+        return ckt[:-1].sandwich((), (povm_lbl,))
+    return ckt.sandwich((), (povm_lbl,))
+
+
 def _lgst_matrix_dims(model, prep_fiducials, effect_fiducials):
     assert(model is not None), "LGST matrix construction requires a non-None Model!"
     nRhoSpecs = len(prep_fiducials)  # no instruments allowed in prep_fiducials
-    povmLbls = [model.split_circuit(s, ('povm',))[2]  # povm_label
-                for s in effect_fiducials]
-    povmLens = ([len(model.povms[povm_label]) for povm_label in povmLbls])
+    povmLbls = [t[2] for t in model.split_circuits(effect_fiducials, ('povm',), split_prep=False)]
+    povmLens = [len(model._effect_labels_for_povm(povm_label)) for povm_label in povmLbls]
     nESpecs = sum(povmLens)
     return nRhoSpecs, nESpecs, povmLbls, povmLens
 
 
-def _construct_ab(prep_fiducials, effect_fiducials, model, dataset, op_label_aliases=None):
+def _construct_ab(prep_fiducials, effect_fiducials, model, dataset, op_label_aliases=None,
+                  povmLbls=None, povmLens=None):
     if not prep_fiducials or not effect_fiducials:
         _warnings.warn('Either prep_fiducials or effect_fiducials is empty. May return unexpected array.')
-    
-    nRhoSpecs, nESpecs, povmLbls, povmLens = _lgst_matrix_dims(
-        model, prep_fiducials, effect_fiducials)
+
+    if povmLbls is None or povmLens is None:
+        nRhoSpecs, nESpecs, povmLbls, povmLens = _lgst_matrix_dims(
+            model, prep_fiducials, effect_fiducials)
+    else:
+        nRhoSpecs = len(prep_fiducials)
+        nESpecs = sum(povmLens)
 
     AB = _np.empty((nESpecs, nRhoSpecs))
     eoff = 0
-    for i, (estr, povmLen) in enumerate(zip(effect_fiducials, povmLens)):
+    for i, (estr, povmLbl, povmLen) in enumerate(zip(effect_fiducials, povmLbls, povmLens)):
         for j, rhostr in enumerate(prep_fiducials):
             opLabelString = rhostr + estr  # LEXICOGRAPHICAL VS MATRIX ORDER
             dsStr = opLabelString.replace_layers_with_aliases(op_label_aliases)
-            expd_circuit_outcomes = model.expand_instruments_and_separate_povm(opLabelString)
+            expd_circuit_outcomes = model.expand_instruments_and_separate_povm(
+                _with_explicit_povm(model, opLabelString, povmLbl)
+            )
             assert(len(expd_circuit_outcomes) == 1), "No instruments are allowed in LGST fiducials!"
             unique_key = next(iter(expd_circuit_outcomes.keys()))
             outcomes = expd_circuit_outcomes[unique_key]
@@ -411,9 +432,14 @@ def _construct_ab(prep_fiducials, effect_fiducials, model, dataset, op_label_ali
     return AB
 
 
-def _construct_x_matrix(prep_fiducials, effect_fiducials, model, op_label_tuple, dataset, op_label_aliases=None):
-    nRhoSpecs, nESpecs, povmLbls, povmLens = _lgst_matrix_dims(
-        model, prep_fiducials, effect_fiducials)
+def _construct_x_matrix(prep_fiducials, effect_fiducials, model, op_label_tuple, dataset, op_label_aliases=None,
+                        povmLbls=None, povmLens=None):
+    if povmLbls is None or povmLens is None:
+        nRhoSpecs, nESpecs, povmLbls, povmLens = _lgst_matrix_dims(
+            model, prep_fiducials, effect_fiducials)
+    else:
+        nRhoSpecs = len(prep_fiducials)
+        nESpecs = sum(povmLens)
 
     nVariants = 1
     for g in op_label_tuple:
@@ -423,11 +449,13 @@ def _construct_x_matrix(prep_fiducials, effect_fiducials, model, op_label_tuple,
     X = _np.empty((nVariants, nESpecs, nRhoSpecs))  # multiple "X" matrix variants b/c of instruments
 
     eoff = 0  # effect-dimension offset
-    for i, (estr, povmLen) in enumerate(zip(effect_fiducials, povmLens)):
+    for i, (estr, povmLbl, povmLen) in enumerate(zip(effect_fiducials, povmLbls, povmLens)):
         for j, rhostr in enumerate(prep_fiducials):
             opLabelString = rhostr + _circuits.Circuit(op_label_tuple, line_labels=rhostr.line_labels) + estr
             dsStr = opLabelString.replace_layers_with_aliases(op_label_aliases)
-            expd_circuit_outcomes = model.expand_instruments_and_separate_povm(opLabelString)
+            expd_circuit_outcomes = model.expand_instruments_and_separate_povm(
+                _with_explicit_povm(model, opLabelString, povmLbl)
+            )
             dsRow_fractions = dataset[dsStr].fractions
             assert(len(expd_circuit_outcomes) == nVariants)
 
@@ -439,9 +467,12 @@ def _construct_x_matrix(prep_fiducials, effect_fiducials, model, op_label_tuple,
     return X
 
 
-def _construct_a(effect_fiducials, model):
-    _, n, povmLbls, povmLens = _lgst_matrix_dims(
-        model, [], effect_fiducials)
+def _construct_a(effect_fiducials, model, povmLbls=None, povmLens=None):
+    if povmLbls is None or povmLens is None:
+        _, n, povmLbls, povmLens = _lgst_matrix_dims(
+            model, [], effect_fiducials)
+    else:
+        n = sum(povmLens)
 
     dim = model.dim
     A = _np.empty((n, dim))
@@ -456,11 +487,14 @@ def _construct_a(effect_fiducials, model):
         #Build fiducial < E_k | := < EVec[ effectSpec[0] ] | Circuit(effectSpec[1:])
         #st = dot(Ek.T, Estr) = ( dot(Estr.T,Ek)  ).T
         #A[k,:] = st[0,:] # E_k == kth row of A
+        estr_with_povm = _with_explicit_povm(model, estr, povmLbl)
         for i in range(dim):  # propagate each basis initial state
             basis_st[i] = 1.0
             model.preps['rho_lgst_tmp'] = basis_st
-            probs = model.probabilities(_circuits.Circuit(('rho_lgst_tmp',), line_labels=estr.line_labels) + estr)
-            A[eoff:eoff + povmLen, i] = [probs[(ol,)] for ol in model.povms[povmLbl]]  # CHECK will this work?
+            probs = model.probabilities(
+                _circuits.Circuit(('rho_lgst_tmp',), line_labels=estr_with_povm.line_labels) + estr_with_povm
+            )
+            A[eoff:eoff + povmLen, i] = [probs[(ol,)] for ol in model._effect_labels_for_povm(povmLbl)]
             del model.preps['rho_lgst_tmp']
             basis_st[i] = 0.0
 
@@ -489,11 +523,16 @@ def _construct_b(prep_fiducials, model):
         basis_Es.append(basis_E)
     model.povms['M_lgst_tmp_povm'] = _povm.UnconstrainedPOVM(
         [("E%d" % i, E) for i, E in enumerate(basis_Es)], evotype='default')
+    tmp_povm_lbl = (
+        _Label('M_lgst_tmp_povm', model.state_space.tensor_product_block_labels(0))
+        if model.state_space.num_tensor_product_blocks == 1
+        else _Label('M_lgst_tmp_povm')
+    )
 
     for k, rhostr in enumerate(prep_fiducials):
         #Build fiducial | rho_k > := Circuit(prepSpec[0:-1]) | rhoVec[ prepSpec[-1] ] >
         # B[:,k] = st[:,0] # rho_k == kth column of B
-        probs = model.probabilities(rhostr + _circuits.Circuit(('M_lgst_tmp_povm',), line_labels=rhostr.line_labels))
+        probs = model.probabilities(rhostr.sandwich((), (tmp_povm_lbl,)))
         B[:, k] = [probs[("E%d" % i,)] for i in range(dim)]  # CHECK will this work?
 
     del model.povms['M_lgst_tmp_povm']
@@ -513,7 +552,7 @@ def _construct_target_ab(prep_fiducials, effect_fiducials, target_model):
             opLabelString = rhostr + estr  # LEXICOGRAPHICAL VS MATRIX ORDER
             probs = target_model.probabilities(opLabelString)
             AB[eoff:eoff + povmLen, j] = \
-                [probs[(ol,)] for ol in target_model.povms[povmLbl]]
+                [probs[(ol,)] for ol in target_model._effect_labels_for_povm(povmLbl)]
             # outcomes (keys of probs) should just be povm effect labels
             # since no instruments are allowed in fiducial strings.
         eoff += povmLen
