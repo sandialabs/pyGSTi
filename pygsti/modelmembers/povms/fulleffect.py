@@ -10,11 +10,17 @@ The FullPOVMEffect class and supporting functionality.
 # http://www.apache.org/licenses/LICENSE-2.0 or in the LICENSE file in the root pyGSTi directory.
 #***************************************************************************************************
 
+from __future__ import annotations
+from typing import Tuple, TYPE_CHECKING
+if TYPE_CHECKING:
+    import torch as _torch
+
 from pygsti.modelmembers.povms.conjugatedeffect import ConjugatedStatePOVMEffect as _ConjugatedStatePOVMEffect
 from pygsti.modelmembers.states.fullstate import FullState as _FullState
+from pygsti.modelmembers.torchable import Torchable as _Torchable
 
 
-class FullPOVMEffect(_ConjugatedStatePOVMEffect):
+class FullPOVMEffect(_ConjugatedStatePOVMEffect, _Torchable):
     """
     A "fully parameterized" effect vector where each element is an independent parameter.
 
@@ -75,3 +81,10 @@ class FullPOVMEffect(_ConjugatedStatePOVMEffect):
         """
         self.state.depolarize(amount)
         self.dirty = True
+
+    def stateless_data(self, real_dtype: _torch.dtype, device: _torch.Device) -> Tuple:
+        return ()
+
+    @staticmethod
+    def torch_base(sd: Tuple, t_param: _torch.Tensor) -> _torch.Tensor:
+        return t_param

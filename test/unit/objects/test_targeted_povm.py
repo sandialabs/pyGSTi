@@ -340,6 +340,36 @@ class TargetedPOVMResolutionTester(BaseCase):
         np.testing.assert_allclose(mp_loaded['0'].to_dense(), mp['0'].to_dense())
         np.testing.assert_allclose(mp_loaded['1'].to_dense(), mp['1'].to_dense())
 
+        # Held MarginalizedPOVM delegates parameters and clears cached effects on from_vector
+        self.assertEqual(mp.num_params, exp.povms['Mdefault'].num_params)
+        np.testing.assert_allclose(mp.to_vector(), exp.povms['Mdefault'].to_vector())
+        before = mp['0'].to_dense().copy()
+        mp.from_vector(mp.to_vector() + 0.05)
+        after = mp['0'].to_dense()
+        self.assertGreater(np.linalg.norm(after - before), 1e-3)
+        np.testing.assert_allclose(after, exp.povms['Mdefault']['00'].to_dense() + exp.povms['Mdefault']['01'].to_dense())
+
+        # try_effect_label_to_povm and effect_label_to_povm on non-effect labels
+        from pygsti.tools import optools as ot
+        self.assertIsNone(ot.try_effect_label_to_povm(Label('Gnonexistent', (0,))))
+        self.assertEqual(ot.try_effect_label_to_povm(Label('Mreadout_01', (1, 0))), 'Mreadout')
+        with self.assertRaisesRegex(ValueError, "not a simplified effect label"):
+            ot.effect_label_to_povm(Label('Gnonexistent', (0,)))
+
+    def test_composed_povm_summed_effect_preserves_composed_rep_on_multiqubit_implicit(self):
+        pspec = QubitProcessorSpec(3, ['Gxpi2'], geometry='line', qubit_labels=(0, 1, 2))
+        lnm = create_crosstalk_free_model(
+            pspec, ideal_spam_type='computational',
+            depolarization_strengths={'povm': 0.02},
+            depolarization_parameterization='depolarize',
+        )
+        _ = lnm.num_params
+        mp = lnm.circuit_layer_operator(Label('Mdefault', (0,)), 'povm')
+        self.assertIsInstance(mp, MarginalizedPOVM)
+        eff0 = mp['0']
+        self.assertIsInstance(eff0, ComposedPOVMEffect)
+        self.assertIs(eff0.error_map, lnm.povm_blks['layers']['Mdefault'].error_map)
+
     def test_torch_forward_simulator_targeted_povms(self):
         from pygsti.forwardsims.torchfwdsim import TorchForwardSimulator
         if not TorchForwardSimulator.ENABLED:

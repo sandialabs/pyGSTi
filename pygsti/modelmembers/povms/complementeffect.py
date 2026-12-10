@@ -10,15 +10,23 @@ The ComplementPOVMEffect class and supporting functionality.
 # http://www.apache.org/licenses/LICENSE-2.0 or in the LICENSE file in the root pyGSTi directory.
 #***************************************************************************************************
 
+from __future__ import annotations
+from typing import Any, Tuple, TYPE_CHECKING
+if TYPE_CHECKING:
+    import torch as _torch
+
 import numpy as _np
 
 from pygsti.modelmembers.povms.conjugatedeffect import ConjugatedStatePOVMEffect as _ConjugatedStatePOVMEffect
 from pygsti.modelmembers import modelmember as _modelmember
 from pygsti.modelmembers.states.fullstate import FullState as _FullState
 from pygsti.modelmembers.states.state import State as _State
+from pygsti.modelmembers.torchable import Torchable as _Torchable
+from pygsti.tools import slicetools as _slct
+from pygsti.tools._static_tls import import_torch as _import_torch
 
 
-class ComplementPOVMEffect(_ConjugatedStatePOVMEffect):
+class ComplementPOVMEffect(_ConjugatedStatePOVMEffect, _Torchable):
     """
     TODO: docstring
     A POVM effect vector that ensures that all the effects of a POVM sum to the identity.
@@ -217,3 +225,26 @@ class ComplementPOVMEffect(_ConjugatedStatePOVMEffect):
         bool
         """
         return False
+
+    def stateless_data(self, real_dtype: _torch.dtype, device: _torch.Device) -> Tuple[Any, ...]:
+        _torch = _import_torch()
+        identity_vec = _np.ascontiguousarray(self.identity.to_dense('HilbertSchmidt'))
+        t_identity = _torch.from_numpy(identity_vec).to(dtype=real_dtype, device=device)
+        other_data = []
+        for eff in self.other_effects:
+            assert isinstance(eff, _Torchable), (
+                f"ComplementPOVMEffect requires every sibling effect to be Torchable; got {type(eff).__name__}"
+            )
+            local_inds = _modelmember._decompose_gpindices(self.gpindices, eff.gpindices)
+            idx = _torch.as_tensor(_slct.to_array(local_inds), dtype=_torch.long, device=device)
+            other_data.append((type(eff), eff.stateless_data(real_dtype, device), idx))
+        return (t_identity, tuple(other_data))
+
+    @staticmethod
+    def torch_base(sd: Tuple[Any, ...], t_param: _torch.Tensor) -> _torch.Tensor:
+        _torch = _import_torch()
+        t_identity, other_data = sd
+        if not other_data:
+            return t_identity
+        others = _torch.stack([etype.torch_base(esd, t_param[idx]) for etype, esd, idx in other_data])
+        return t_identity - others.sum(dim=0)

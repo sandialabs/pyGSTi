@@ -204,6 +204,26 @@ class ComposedPOVM(_POVM, _Torchable):
             return effect
         else: raise KeyError("%s is not an outcome label of this ComposedPOVM" % key)
 
+    def summed_effect(self, effect_labels):
+        """
+        Return the sum of effects in `effect_labels` by factoring out the shared error map.
+
+        Uses ``sum_k (M^dag e_k) = M^dag (sum_k e_k)`` so that marginalization keeps a
+        single :class:`ComposedPOVMEffect` over the summed ideal base effect without
+        densifying ``self.error_map``.
+        """
+        if len(effect_labels) == 1:
+            return self[effect_labels[0]]
+        base_eff = self.base_povm.summed_effect(effect_labels)
+        err_parent = self.error_map.parent
+        if err_parent is not None and self.error_map.gpindices_are_allocated(err_parent):
+            if not base_eff.gpindices_are_allocated(err_parent):
+                assert base_eff.allocate_gpindices(0, err_parent) == 0
+        effect = _ComposedPOVMEffect(base_eff, self.error_map)
+        if self.parent is not None and effect.parent is not self.parent:
+            assert effect.allocate_gpindices(0, self.parent) == 0
+        return effect
+
     def __reduce__(self):
         """ Needed for OrderedDict-derived classes (to set dict items) """
         return (ComposedPOVM, (self.error_map.copy(), self.base_povm.copy(), self._matrix_basis),

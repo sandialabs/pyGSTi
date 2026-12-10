@@ -12,7 +12,10 @@ Defines the LayerLizard class and supporting functionality.
 
 
 from pygsti.modelmembers import operations as _op
+from pygsti.modelmembers import povms as _povm
+from pygsti.baseobjs.label import Label as _Label
 from pygsti.baseobjs.nicelyserializable import NicelySerializable as _NicelySerializable
+from pygsti.tools import optools as _ot
 
 
 class LayerRules(_NicelySerializable):
@@ -94,6 +97,32 @@ class LayerRules(_NicelySerializable):
         """
         #raise KeyError(f"Cannot create operator for non-primitive prep layer: {layerlbl}")
         raise KeyError("Cannot create operator for non-primitive prep layer: %s" % str(layerlbl))
+
+    def _resolve_povm_layer_operator(self, model, layerlbl, povms, cache, use_cache=True):
+        """
+        Resolve a POVM or simplified effect layer label against stored POVM dict `povms`.
+
+        Handles exact stored labels, targeted POVM labels (returning the stored POVM on
+        exact-order full-register targets and :class:`MarginalizedPOVM` otherwise), and
+        simplified effect labels ``<povm>_<outcome>`` with optional targets.
+        """
+        if layerlbl in cache:
+            return cache[layerlbl]
+        if layerlbl in povms:
+            return povms[layerlbl]
+        if isinstance(layerlbl, _Label) and layerlbl.name in povms:
+            return _povm.povm_on_targets(povms[layerlbl.name], model.state_space, layerlbl.sslbls)
+        povm_name = _ot.try_effect_label_to_povm(layerlbl)
+        if povm_name is not None and povm_name in povms:
+            sslbls = layerlbl.sslbls if isinstance(layerlbl, _Label) else None
+            resolved_povm = _povm.povm_on_targets(povms[povm_name], model.state_space, sslbls)
+            simplified = resolved_povm.simplify_effects(_Label(povm_name, sslbls))
+            if layerlbl not in simplified:
+                raise KeyError("Could not build povm/effect for %s!" % str(layerlbl))
+            if use_cache:
+                cache.update(simplified)
+            return simplified[layerlbl]
+        raise KeyError("Could not build povm/effect for %s!" % str(layerlbl))
 
     def operation_layer_operator(self, model, layerlbl, cache):
         """

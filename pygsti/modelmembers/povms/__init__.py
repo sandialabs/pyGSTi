@@ -26,7 +26,7 @@ from .conjugatedeffect import ConjugatedStatePOVMEffect
 from .effect import POVMEffect
 from .fulleffect import FullPOVMEffect
 from .fullpureeffect import FullPOVMPureEffect
-from .marginalizedpovm import MarginalizedPOVM
+from .marginalizedpovm import MarginalizedPOVM, povm_on_targets
 from .povm import POVM  # TODO: replace implementation with that of _BasePOVM ?
 from .staticeffect import StaticPOVMEffect
 from .staticpureeffect import StaticPOVMPureEffect

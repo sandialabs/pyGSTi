@@ -241,6 +241,43 @@ class POVM(_mm.ModelMember, _collections.OrderedDict):
         else:
             return self._rep.acton(staterep)
 
+    def summed_effect(self, effect_labels):
+        """
+        Return a POVM effect equal to the sum of the effects named by `effect_labels`.
+
+        For a single label, returns ``self[effect_labels[0]]`` directly. For multiple
+        labels, returns a static effect when all summands have zero parameters and a
+        parameter-preserving :class:`SumPOVMEffect` otherwise. Subclasses that can
+        factor shared structure out of the sum (such as :class:`ComposedPOVM`, where
+        ``sum_k M^dag e_k = M^dag sum_k e_k``) override this method.
+
+        Parameters
+        ----------
+        effect_labels : sequence of str
+            Non-empty sequence of outcome labels belonging to this POVM.
+
+        Returns
+        -------
+        POVMEffect
+        """
+        if len(effect_labels) == 1:
+            return self[effect_labels[0]]
+        effects = [self[k] for k in effect_labels]
+        if all(e.num_params == 0 for e in effects):
+            from pygsti.modelmembers.povms.staticeffect import StaticPOVMEffect as _StaticPOVMEffect
+            e0 = effects[0]
+            rep = getattr(e0, 'effect_vec', e0)._rep
+            basis = getattr(e0, '_basis', getattr(rep, 'basis', None))
+            effect = _StaticPOVMEffect(sum(e.to_dense() for e in effects), basis, self._evotype)
+            if self.parent is not None:
+                assert effect.allocate_gpindices(0, self.parent) == 0
+            return effect
+        from pygsti.modelmembers.povms.sumeffect import SumPOVMEffect as _SumPOVMEffect
+        effect = _SumPOVMEffect(effects)
+        if self.parent is not None and effect.parent is not self.parent:
+            assert effect.allocate_gpindices(0, self.parent) == 0
+        return effect
+
     def __str__(self):
         s = "%s with effect vectors:\n" % self.__class__.__name__
         for lbl, effect in self.items():

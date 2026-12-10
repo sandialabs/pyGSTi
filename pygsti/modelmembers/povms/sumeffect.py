@@ -10,28 +10,39 @@ The SumPOVMEffect class and supporting functionality.
 # http://www.apache.org/licenses/LICENSE-2.0 or in the LICENSE file in the root pyGSTi directory.
 #***************************************************************************************************
 
+from __future__ import annotations
+from typing import Any, Tuple, TYPE_CHECKING
+if TYPE_CHECKING:
+    import torch as _torch
+
 import numpy as _np
 
 from pygsti.modelmembers import modelmember as _modelmember
-from pygsti.modelmembers.povms.complementeffect import ComplementPOVMEffect as _ComplementPOVMEffect
-from pygsti.modelmembers.povms.composedeffect import ComposedPOVMEffect as _ComposedPOVMEffect
 from pygsti.modelmembers.povms.conjugatedeffect import ConjugatedStatePOVMEffect as _ConjugatedStatePOVMEffect
-from pygsti.modelmembers.povms.tensorprodeffect import TensorProductPOVMEffect as _TensorProductPOVMEffect
 from pygsti.modelmembers.states.fullstate import FullState as _FullState
+from pygsti.modelmembers.torchable import Torchable as _Torchable
 from pygsti.tools import slicetools as _slct
+from pygsti.tools._static_tls import import_torch as _import_torch
 
 
-def _fill_member_vector(member, target_gpindices, v):
-    if isinstance(member, (_ComplementPOVMEffect, _TensorProductPOVMEffect)):
-        for sub in member.submembers():
-            _fill_member_vector(sub, target_gpindices, v)
+def _fill_leaf_member_vectors(member, target_gpindices, v, seen):
+    """Populate `v` from leaf submembers without calling `to_vector` on non-owning composite effects."""
+    mid = id(member)
+    if mid in seen:
+        return
+    seen.add(mid)
+    local_inds = _modelmember._decompose_gpindices(target_gpindices, member.gpindices)
+    if _slct.length(local_inds) == 0:
+        return
+    subs = member.submembers()
+    if subs:
+        for sub in subs:
+            _fill_leaf_member_vectors(sub, target_gpindices, v, seen)
     else:
-        local_inds = _modelmember._decompose_gpindices(target_gpindices, member.gpindices)
-        if _slct.length(local_inds) > 0:
-            v[local_inds] = member.to_vector()
+        v[local_inds] = member.to_vector()
 
 
-class SumPOVMEffect(_ConjugatedStatePOVMEffect):
+class SumPOVMEffect(_ConjugatedStatePOVMEffect, _Torchable):
     """
     A parameterized POVM effect vector equal to the sum of a list of parent POVM effects.
 
@@ -52,7 +63,7 @@ class SumPOVMEffect(_ConjugatedStatePOVMEffect):
         evotype = first._evotype
         state_space = first.state_space
 
-        rep = first.effect_vec._rep if isinstance(first, _ComposedPOVMEffect) else first._rep
+        rep = getattr(first, 'effect_vec', first)._rep
         basis = getattr(first, '_basis', getattr(rep, 'basis', None))
         summed_vec = sum(e.to_dense() for e in self.summed_effects)
         state = _FullState(summed_vec, basis, evotype, state_space)
@@ -88,17 +99,15 @@ class SumPOVMEffect(_ConjugatedStatePOVMEffect):
 
     def to_vector(self):
         v = _np.empty(self.num_params, 'd')
+        seen = set()
         for e in self.summed_effects:
-            _fill_member_vector(e, self.gpindices, v)
+            _fill_leaf_member_vectors(e, self.gpindices, v, seen)
         return v
 
     def from_vector(self, v, close=False, dirty_value=True):
         """
         Reconstruct the summed effect vector after parent effects have been updated.
         """
-        for e in self.summed_effects:
-            if isinstance(e, _TensorProductPOVMEffect):
-                e._rep.factor_effects_have_changed()
         self._construct_vector()
         self.dirty = dirty_value
 
@@ -135,6 +144,24 @@ class SumPOVMEffect(_ConjugatedStatePOVMEffect):
         if wrt_filter2 is not None:
             hess = _np.take(hess, wrt_filter2, axis=2)
         return hess
+
+    def stateless_data(self, real_dtype: _torch.dtype, device: _torch.Device) -> Tuple[Any, ...]:
+        _torch = _import_torch()
+        effect_data = []
+        for eff in self.summed_effects:
+            assert isinstance(eff, _Torchable), (
+                f"SumPOVMEffect requires every summand effect to be Torchable; got {type(eff).__name__}"
+            )
+            local_inds = _modelmember._decompose_gpindices(self.gpindices, eff.gpindices)
+            idx = _torch.as_tensor(_slct.to_array(local_inds), dtype=_torch.long, device=device)
+            effect_data.append((type(eff), eff.stateless_data(real_dtype, device), idx))
+        return (tuple(effect_data),)
+
+    @staticmethod
+    def torch_base(sd: Tuple[Any, ...], t_param: _torch.Tensor) -> _torch.Tensor:
+        _torch = _import_torch()
+        (effect_data,) = sd
+        return _torch.stack([etype.torch_base(esd, t_param[idx]) for etype, esd, idx in effect_data]).sum(dim=0)
 
     def _is_similar(self, other, rtol, atol):
         return len(self.summed_effects) == len(other.summed_effects)

@@ -497,46 +497,9 @@ class _SimpleCompLayerRules(_LayerRules):
         POVM or POVMEffect
         """
         # caches['povm-layers'] *are* just complete layers
-        if layerlbl in caches['povm-layers']: return caches['povm-layers'][layerlbl]
-        if layerlbl in model.povm_blks['layers']:
-            return model.povm_blks['layers'][layerlbl]
-        elif isinstance(layerlbl, _Lbl) and layerlbl.name in model.povm_blks['layers']:
-            if layerlbl.sslbls is None or (
-                model.state_space.num_tensor_product_blocks == 1
-                and layerlbl.sslbls == model.state_space.tensor_product_block_labels(0)
-            ):
-                return model.povm_blks['layers'][layerlbl.name]
-            return _povm.MarginalizedPOVM(model.povm_blks['layers'][layerlbl.name],
-                                          model.state_space, layerlbl.sslbls)
-        else:
-            # See if this effect label could correspond to a *marginalized* POVM, and
-            # if so, create the marginalized POVM and add its effects to caches['povm-layers']
-            try:
-                povmName = _ot.effect_label_to_povm(layerlbl)
-            except ValueError:
-                povmName = None
-            if povmName is not None and povmName in model.povm_blks['layers']:
-                # implicit creation of marginalized POVMs whereby an existing POVM name is used with sslbls that
-                # are not present in the stored POVM's label.
-                sslbls = layerlbl.sslbls if isinstance(layerlbl, _Lbl) else None
-                mpovm_lbl = _Lbl(povmName, sslbls)
-                if sslbls is None or (
-                    model.state_space.num_tensor_product_blocks == 1
-                    and sslbls == model.state_space.tensor_product_block_labels(0)
-                ):
-                    simplified_effects = model.povm_blks['layers'][povmName].simplify_effects(mpovm_lbl)
-                else:
-                    mpovm = _povm.MarginalizedPOVM(model.povm_blks['layers'][povmName],
-                                                   model.state_space, sslbls)  # cache in FUTURE
-                    simplified_effects = mpovm.simplify_effects(mpovm_lbl)
-                if layerlbl not in simplified_effects:
-                    raise KeyError("Could not build povm/effect for %s!" % str(layerlbl))
-                if self.use_op_caching:
-                    caches['povm-layers'].update(simplified_effects)
-                return simplified_effects[layerlbl]
-            else:
-                #raise KeyError(f"Could not build povm/effect for {layerlbl}!")
-                raise KeyError("Could not build povm/effect for %s!" % str(layerlbl))
+        return self._resolve_povm_layer_operator(
+            model, layerlbl, model.povm_blks['layers'], caches['povm-layers'], use_cache=self.use_op_caching
+        )
 
     def operation_layer_operator(self, model, layerlbl, caches):
         """

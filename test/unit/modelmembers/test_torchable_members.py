@@ -346,3 +346,105 @@ def test_tpinstrument_op_torch_base():
 def test_tpinstrument_torch_base():
     tpi = _noisy_tpinstrument()
     assert np.allclose(_value(tpi), _stacked_denses(tpi), atol=1e-10)
+
+
+# --------------------------------------------------------------------------------------------------
+# StaticPOVMEffect, FullPOVMEffect, ComplementPOVMEffect, SumPOVMEffect, MarginalizedPOVM
+# --------------------------------------------------------------------------------------------------
+
+def test_povm_effects_and_sumeffect_torch_base():
+    from pygsti.modelmembers.povms import (
+        ComposedPOVM,
+        FullPOVMEffect,
+        MarginalizedPOVM,
+        StaticPOVMEffect,
+        SumPOVMEffect,
+        TPPOVM,
+    )
+    from pygsti.models import create_explicit_model
+    from pygsti.processors import QubitProcessorSpec
+
+    # StaticPOVMEffect & FullPOVMEffect
+    rng = np.random.default_rng(41)
+    v0 = np.array([1.0, 0.0, 0.0, 1.0]) / np.sqrt(2)
+    se = StaticPOVMEffect(v0, basis='pp', evotype='densitymx')
+    assert np.allclose(_value(se), se.to_dense('HilbertSchmidt'), atol=1e-12)
+
+    fe = FullPOVMEffect(v0 + 0.05 * rng.standard_normal(4), basis='pp', evotype='densitymx')
+    assert np.allclose(_value(fe), fe.to_dense('HilbertSchmidt'), atol=1e-12)
+    assert np.allclose(torch_base_jacobian(fe), fe.deriv_wrt_params(), atol=1e-10)
+
+    # TPPOVM -> ComplementPOVMEffect + SumPOVMEffect (including FullPOVMEffect + ComplementPOVMEffect)
+    pspec = QubitProcessorSpec(2, ['Gxpi2'], geometry='line', qubit_labels=(0, 1))
+    exp_tp = create_explicit_model(pspec, ideal_gate_type='full TP', ideal_spam_type='full TP')
+    _ = exp_tp.num_params
+    v = exp_tp.to_vector().copy()
+    povm = exp_tp.povms['Mdefault']
+    idx = povm.gpindices_as_array()
+    v[idx] += 0.03 * rng.standard_normal(len(idx))
+    exp_tp.from_vector(v)
+
+    comp_eff = povm['11']
+    comp_sd = comp_eff.stateless_data(torch.float64, 'cpu')
+    t_povm = torch.from_numpy(povm.to_vector()).to(torch.float64)
+    comp_val = type(comp_eff).torch_base(comp_sd, t_povm).numpy()
+    assert np.allclose(comp_val, comp_eff.to_dense('HilbertSchmidt'), atol=1e-12)
+    comp_jac = torch.func.jacrev(lambda p: type(comp_eff).torch_base(comp_sd, p))(t_povm).numpy()
+    assert np.allclose(comp_jac, comp_eff.deriv_wrt_params(), atol=1e-10)
+
+    mp_tp = MarginalizedPOVM(povm, exp_tp.state_space, (0,))
+    for k in ('0', '1'):
+        eff = mp_tp[k]
+        assert isinstance(eff, SumPOVMEffect)
+        assert np.allclose(_value(eff), eff.to_dense('HilbertSchmidt'), atol=1e-12)
+        assert np.allclose(torch_base_jacobian(eff), eff.deriv_wrt_params(), atol=1e-10)
+
+    # SumPOVMEffect over ComposedPOVMEffects with distinct error maps
+    exp_cptp = create_explicit_model(pspec, ideal_gate_type='static', ideal_spam_type='CPTPLND')
+    _ = exp_cptp.num_params
+    v2 = exp_cptp.to_vector().copy()
+    v2 += 0.02 * rng.standard_normal(len(v2))
+    exp_cptp.from_vector(v2)
+    sum_composed = SumPOVMEffect([exp_cptp.povms['Mdefault']['00'], exp_cptp.povms['Mdefault']['01']])
+    assert np.allclose(_value(sum_composed), sum_composed.to_dense('HilbertSchmidt'), atol=1e-10)
+    assert np.allclose(torch_base_jacobian(sum_composed), sum_composed.deriv_wrt_params(), atol=1e-7)
+
+
+@pytest.mark.parametrize('targets', [(1, 0), (0,), (1,)])
+@pytest.mark.parametrize('spam_type', ['full TP', 'CPTPLND', 'computational'])
+def test_marginalized_povm_torch_base(targets, spam_type):
+    from pygsti.modelmembers.povms import MarginalizedPOVM
+    from pygsti.models import create_explicit_model
+    from pygsti.processors import QubitProcessorSpec
+
+    pspec = QubitProcessorSpec(2, ['Gxpi2'], geometry='line', qubit_labels=(0, 1))
+    exp = create_explicit_model(pspec, ideal_gate_type='static', ideal_spam_type=spam_type)
+    _ = exp.num_params
+    rng = np.random.default_rng(43)
+    if exp.num_params > 0:
+        v = exp.to_vector().copy()
+        v += 0.02 * rng.standard_normal(len(v))
+        exp.from_vector(v)
+
+    parent = exp.povms['Mdefault']
+    mp = MarginalizedPOVM(parent, exp.state_space, targets)
+    expected = np.stack([mp[k].to_dense('HilbertSchmidt') for k in mp.keys()])
+    assert np.allclose(_value(mp), expected, atol=1e-10)
+
+    if mp.num_params > 0:
+        sd = mp.stateless_data(torch.float64, 'cpu')
+        t_param = torch.from_numpy(mp.to_vector()).to(torch.float64)
+        J_rev = torch.func.jacrev(lambda p: MarginalizedPOVM.torch_base(sd, p))(t_param).numpy()
+        J_fwd = torch.func.jacfwd(lambda p: MarginalizedPOVM.torch_base(sd, p))(t_param).numpy()
+        parent_sd = parent.stateless_data(torch.float64, 'cpu')
+        parent_J = torch.func.jacrev(lambda p: type(parent).torch_base(parent_sd, p))(t_param)
+        J_from_parent = MarginalizedPOVM.torch_marginalize(sd, parent_J).numpy()
+        assert np.allclose(J_rev, J_fwd, atol=1e-8)
+        assert np.allclose(J_rev, J_from_parent, atol=1e-8)
+        # Cross-check each marginal row against numpy deriv_wrt_params
+        for r, k in enumerate(mp.keys()):
+            eff = mp[k]
+            local_inds = np.where(np.isin(mp.gpindices_as_array(), eff.gpindices_as_array()))[0]
+            ref = np.zeros((eff.dim, mp.num_params))
+            ref[:, local_inds] = eff.deriv_wrt_params()
+            assert np.allclose(J_rev[r], ref, atol=1e-7)
