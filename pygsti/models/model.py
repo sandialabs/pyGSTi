@@ -1481,12 +1481,8 @@ class OpModel(Model):
         default_povm_labels = {sslbls:self._default_primitive_povm_layer_lbl(sslbls) for sslbls in unique_sslbls}
         
         if split_prep and split_povm: #can avoid some duplicated effort in this case.
-            #get the tuple of prep and povm labels to avoid having to access through dict
-            #many times.
             primitive_prep_labels_tup = self.primitive_prep_labels
-            primitive_povm_labels_tup = self.primitive_povm_labels
             primitive_prep_labels_set = set(primitive_prep_labels_tup)
-            primitive_povm_labels_set = set(primitive_povm_labels_tup)
 
             split_circuits = []
             for ckt in circuits:
@@ -1504,7 +1500,7 @@ class OpModel(Model):
                         prep_lbl = None
                         circuit = ckt  # no prep stripped; ops circuit is the whole circuit
 
-                if len(ckt) > 0 and ckt[-1] in primitive_povm_labels_set:
+                if len(ckt) > 0 and self._is_primitive_povm_layer_lbl(ckt[-1]):
                     povm_lbl = ckt[-1]
                     circuit = circuit[:-1] if circuit is not None else ckt[:-1]
                 elif default_povm_labels[ckt._line_labels] is not None:
@@ -1540,14 +1536,9 @@ class OpModel(Model):
                 split_circuits.append((prep_lbl, circuit, None))
 
         elif split_povm:
-            #get the tuple of povm labels to avoid having to access through dict
-            #many times.
-            primitive_povm_labels_tup = self.primitive_povm_labels
-            primitive_povm_labels_set = set(primitive_povm_labels_tup)
-
             split_circuits = []
             for ckt in circuits:
-                if len(ckt) > 0 and ckt[-1] in primitive_povm_labels_set:
+                if len(ckt) > 0 and self._is_primitive_povm_layer_lbl(ckt[-1]):
                     povm_lbl = ckt[-1]
                     circuit = ckt[:-1]
                 elif default_povm_labels[ckt._line_labels] is not None:
@@ -1555,7 +1546,7 @@ class OpModel(Model):
                     circuit = ckt
                 else:
                     if 'povm' in erroron and self._has_primitive_povms():
-                        raise ValueError("Cannot resolve POVM in %s" % str(circuit))
+                        raise ValueError(f"Cannot resolve POVM in {ckt}.")
                     else: 
                         povm_lbl = None
                         circuit = ckt

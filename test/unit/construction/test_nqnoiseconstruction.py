@@ -137,13 +137,24 @@ class NQNoiseConstructionTester(BaseCase):
         self.assertAlmostEqual(p1['00'], 0.08733219254516078)
         self.assertAlmostEqual(p1['01'], 0.9126678074548386)
 
+    def test_cloudnoise_circuits_require_unambiguous_spam(self):
+        for prep_names, povm_names in [((), ('Mz',)), (('rho0', 'rho1'), ('Mz',)),
+                                      (('rho0',), ()), (('rho0',), ('Mz', 'Mdefault'))]:
+            with self.subTest(preps=prep_names, povms=povm_names):
+                spec = _QubitProcessorSpec(1, ('Gxpi2',), prep_names=prep_names, povm_names=povm_names)
+                with self.assertRaisesRegex(ValueError, "single state preparation and a single POVM"):
+                    cc.create_cloudnoise_circuits(spec, [1], [()])
+
     def test_cloudnoise_circuits_deprecation_warnings(self):
-        pspec = _QubitProcessorSpec(2, ('Gxpi2', 'Gypi2', 'Gcnot', '{idle}'), geometry='line')
+        pspec = _QubitProcessorSpec(2, ('Gxpi2', 'Gypi2', 'Gcnot', '{idle}'), geometry='line',
+                                    prep_names=('rhoInit',), nonstd_preps={'rhoInit': 'rho0'},
+                                    povm_names=('Mreadout',), nonstd_povms={'Mreadout': 'Mz'})
         fids = [(), ('Gxpi2',), ('Gypi2',)]
 
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            cc.create_cloudnoise_circuits(pspec, [1, 2], fids, max_idle_weight=1, maxhops=0)
+            circuits = cc.create_cloudnoise_circuits(pspec, [1, 2], fids, max_idle_weight=1, maxhops=0)
+        self.assertGreater(len(circuits), 0)
         self.assertEqual([str(x.message) for x in w if issubclass(x.category, pyGSTiDeprecationWarning)], [])
 
         with warnings.catch_warnings(record=True) as w:

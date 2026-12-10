@@ -848,8 +848,22 @@ class DefaultPOVMOnSubsetOfLinesTester(BaseCase):
         with self.assertRaises(ValueError):
             self.model.complete_circuits([Circuit([], line_labels=(2,))])
 
+    def test_split_preserves_a_named_povm_and_its_target_order(self):
+        self.model.povms['Mreadout'] = self.model.povms['Mdefault'].copy()
+        circuit = Circuit('rho0Gxpi2:0Mreadout:1:0@(0,1)')
+        for split_prep in (False, True):
+            with self.subTest(split_prep=split_prep):
+                prep, operations, povm = self.model.split_circuit(circuit, split_prep=split_prep)
+                self.assertEqual(prep, 'rho0' if split_prep else None)
+                self.assertEqual(operations, circuit[1:-1] if split_prep else circuit[:-1])
+                self.assertEqual(povm, circuit[-1])
+
     def test_no_default_with_several_povms(self):
         self.model.povms["M2"] = self.model.povms["Mdefault"].copy()
+        unknown = Circuit("Gxpi2:0Munknown:0@(0)")
+        for split_prep in (False, True):
+            with self.assertRaisesRegex(ValueError, "Cannot resolve POVM"):
+                self.model.split_circuit(unknown, split_prep=split_prep)
         self.assertIsNone(self.model._default_primitive_povm_layer_lbl((0,)))
         with self.assertRaises(ValueError):
             self.model.complete_circuits([self.circuit])
