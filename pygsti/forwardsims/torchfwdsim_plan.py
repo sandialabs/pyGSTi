@@ -305,6 +305,15 @@ def _member_value_and_jacobian(type_handle, stateless_data, param_vec, out_numel
     return out, jac
 
 
+def _apply_povm_projection(tensor, proj):
+    """Apply a compiled targeted-POVM row map (identity, permutation, or subset sum) to axis 0."""
+    if proj is None:
+        return tensor
+    if proj.ndim == 1:
+        return tensor.index_select(0, proj)
+    return (proj @ tensor.reshape(tensor.shape[0], -1)).reshape(proj.shape[0], *tensor.shape[1:])
+
+
 class _PovmGroup:
     """
     The plan for the subset of circuits that share a single POVM label.
@@ -440,7 +449,7 @@ class TorchEvalPlan:
     """
 
     def __init__(self, circuits, param_metadata, instrument_expansions, povm_effect_counts,
-                 outcome_probs_dim, dtype, device):
+                 outcome_probs_dim, dtype, device, povm_projections=None):
         self.dtype = dtype
         self.device = device
         self.outcome_probs_dim = outcome_probs_dim
@@ -473,6 +482,7 @@ class TorchEvalPlan:
         # op labels its dense matrices appear under in a circuit.
         self.param_metadata = param_metadata
         self.instrument_expansions = instrument_expansions
+        self.povm_projections = povm_projections or {}
         self.op_labels = list(op_ids)
         self._member_out_numel = [None] * len(param_metadata)
         # ^ torch_base's output size per member, learned on the first call so later calls can pick
@@ -547,6 +557,13 @@ class TorchEvalPlan:
                 for j, expanded in enumerate(expansions):
                     torch_bases[expanded] = base[j]
                     derivs[expanded] = (base[j], jac[j], cols)
+            projections = self.povm_projections.get(label)
+            if projections is not None:
+                for derived_lbl, proj in projections:
+                    d_base = _apply_povm_projection(base, proj)
+                    d_jac = _apply_povm_projection(jac, proj)
+                    torch_bases[derived_lbl] = d_base
+                    derivs[derived_lbl] = (d_base, d_jac, cols)
         return torch_bases, derivs
 
     def jacobian(self, free_params, dim, num_params, out=None, probs_out=None, param_columns=None):

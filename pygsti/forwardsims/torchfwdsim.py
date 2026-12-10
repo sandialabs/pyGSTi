@@ -20,7 +20,9 @@ from __future__ import annotations
 from typing import Tuple, Optional, Dict, Any, Type, TYPE_CHECKING
 from pygsti.modelmembers.torchable import Torchable
 from pygsti.forwardsims.forwardsim import ForwardSimulator
-from pygsti.forwardsims.torchfwdsim_plan import TorchEvalPlan, MemberColumns, member_columns
+from pygsti.forwardsims.torchfwdsim_plan import (
+    TorchEvalPlan, MemberColumns, member_columns, _apply_povm_projection
+)
 
 if TYPE_CHECKING:
     from pygsti.baseobjs.label import Label
@@ -88,8 +90,11 @@ class StatelessModelCircuitStore:
 
     def __init__(self, model: ExplicitOpModel, layout: CircuitOutcomeProbabilityArrayLayout, dtype: torch.dtype, device: torch.device):
         from itertools import chain as _chain
+        from pygsti.baseobjs.label import Label as _Label
         from pygsti.modelmembers.instruments.instrument import Instrument as _Instrument
         from pygsti.modelmembers.instruments.tpinstrument import TPInstrument as _TPInstrument
+        from pygsti.modelmembers.povms.marginalizedpovm import MarginalizedPOVM as _MarginalizedPOVM
+        torch = _import_torch()
 
         self.dtype = dtype
         self.device = device
@@ -125,6 +130,36 @@ class StatelessModelCircuitStore:
                 self.outcome_probs_dim += c.outcome_probs_dim
         self.circuits = circuits
         self.povm_effect_counts = {lbl: len(order) for lbl, order in povm_effect_orders.items()}
+        self.povm_projections = {}
+        # ^ maps a stored POVM label -> list of (targeted_povm_label, proj) entries for circuits whose
+        #   POVM label states explicit targets not directly stored in model.povms. `proj` is None for
+        #   exact model order (identity), a 1-D long index tensor for a relabel-only permutation, or a
+        #   2-D (n_eff, n_base_eff) binary sum matrix for subset marginalization.
+        for povm_lbl in povm_effect_orders:
+            if povm_lbl in model.povms:
+                continue
+            if isinstance(povm_lbl, _Label) and povm_lbl.name in model.povms:
+                base_lbl = _Label(povm_lbl.name)
+                if povm_lbl.sslbls is None or (
+                    model.state_space.num_tensor_product_blocks == 1
+                    and povm_lbl.sslbls == model.state_space.tensor_product_block_labels(0)
+                ):
+                    proj = None
+                else:
+                    base_povm = model.povms[base_lbl]
+                    base_key_to_idx = {k: i for i, k in enumerate(base_povm.keys())}
+                    mpovm = _MarginalizedPOVM(base_povm, model.state_space, povm_lbl.sslbls)
+                    groups = list(mpovm._elements_to_sum.values())
+                    if all(len(g) == 1 for g in groups):
+                        proj = torch.tensor([base_key_to_idx[g[0]] for g in groups],
+                                            dtype=torch.long, device=device)
+                    else:
+                        proj = torch.zeros((len(groups), len(base_key_to_idx)),
+                                           dtype=dtype, device=device)
+                        for r, g in enumerate(groups):
+                            for k in g:
+                                proj[r, base_key_to_idx[k]] = 1.0
+                self.povm_projections.setdefault(base_lbl, []).append((povm_lbl, proj))
         self.model_dim = model.dim
         self._eval_plan = None
 
@@ -256,6 +291,11 @@ class StatelessModelCircuitStore:
                 for j, expanded_lbl in enumerate(expansions):
                     torch_bases[expanded_lbl] = param_t[j]
 
+            projections = self.povm_projections.get(label)
+            if projections is not None:
+                for derived_lbl, proj in projections:
+                    torch_bases[derived_lbl] = _apply_povm_projection(param_t, proj)
+
         return torch_bases
 
     @property
@@ -270,7 +310,8 @@ class StatelessModelCircuitStore:
         if self._eval_plan is None:
             self._eval_plan = TorchEvalPlan(
                 self.circuits, self.param_metadata, self.instrument_expansions,
-                self.povm_effect_counts, self.outcome_probs_dim, self.dtype, self.device
+                self.povm_effect_counts, self.outcome_probs_dim, self.dtype, self.device,
+                povm_projections=self.povm_projections,
             )
         return self._eval_plan
 

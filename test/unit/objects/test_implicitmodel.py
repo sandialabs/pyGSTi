@@ -47,7 +47,11 @@ class ImplicitOpModelMixin:
         completed = m.complete_circuit(circuit)
         povm_label = completed.layertup[-1]
         self.assertEqual(povm_label, Label(('Mdefault', 'qb1', 'qb0')))
-        self.assertIs(m.circuit_layer_operator(povm_label, 'povm'), m.povm_blks['layers']['Mdefault'])
+        from pygsti.modelmembers.povms import MarginalizedPOVM
+        op = m.circuit_layer_operator(povm_label, 'povm')
+        self.assertIsInstance(op, MarginalizedPOVM)
+        self.assertIs(op.povm_to_marginalize, m.povm_blks['layers']['Mdefault'])
+        self.assertIs(op['01'], m.povm_blks['layers']['Mdefault']['10'])
         self.assertEqual(m.circuit_parameter_dependence([completed])[completed],
                          m.circuit_parameter_dependence([circuit])[circuit])
 

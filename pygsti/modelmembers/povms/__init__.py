@@ -30,6 +30,7 @@ from .marginalizedpovm import MarginalizedPOVM
 from .povm import POVM  # TODO: replace implementation with that of _BasePOVM ?
 from .staticeffect import StaticPOVMEffect
 from .staticpureeffect import StaticPOVMPureEffect
+from .sumeffect import SumPOVMEffect
 from .tensorprodeffect import TensorProductPOVMEffect
 from .tensorprodpovm import TensorProductPOVM
 from .tppovm import TPPOVM

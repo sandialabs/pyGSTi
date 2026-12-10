@@ -334,6 +334,11 @@ class ImplicitOpModel(_mdl.OpModel):
             if povm_lbl in povmdict:
                 return tuple(povmdict[povm_lbl].keys())
             if isinstance(povm_lbl, _Label) and povm_lbl.name in povmdict:
+                if povm_lbl.sslbls is None or (
+                    self.state_space.num_tensor_product_blocks == 1
+                    and povm_lbl.sslbls == self.state_space.tensor_product_block_labels(0)
+                ):
+                    return tuple(povmdict[povm_lbl.name].keys())
                 return tuple(_povm.MarginalizedPOVM(povmdict[povm_lbl.name],
                                                     self.state_space, povm_lbl.sslbls).keys())
 

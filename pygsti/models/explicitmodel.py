@@ -1573,7 +1573,17 @@ class ExplicitOpModel(_mdl.OpModel):
         list
             A list of strings which label the POVM outcomes.
         """
-        return tuple(self.povms[povm_lbl].keys())
+        if povm_lbl in self.povms:
+            return tuple(self.povms[povm_lbl].keys())
+        if isinstance(povm_lbl, _Label) and povm_lbl.name in self.povms:
+            if povm_lbl.sslbls is None or (
+                self.state_space.num_tensor_product_blocks == 1
+                and povm_lbl.sslbls == self.state_space.tensor_product_block_labels(0)
+            ):
+                return tuple(self.povms[povm_lbl.name].keys())
+            return tuple(_povm.MarginalizedPOVM(self.povms[povm_lbl.name],
+                                                self.state_space, povm_lbl.sslbls).keys())
+        raise KeyError("No POVM labeled %s!" % str(povm_lbl))
 
     def _member_labels_for_instrument(self, inst_lbl):
         """
@@ -2326,8 +2336,36 @@ class ExplicitLayerRules(_LayerRules):
         -------
         POVM or POVMEffect
         """
-        if layerlbl in caches['povm-layers']: return caches['povm-layers'][layerlbl]
-        return model.povms[layerlbl]  # don't cache this - it's not a new operator
+        if layerlbl in caches['povm-layers']:
+            return caches['povm-layers'][layerlbl]
+        if layerlbl in model.povms:
+            return model.povms[layerlbl]
+        if isinstance(layerlbl, _Label) and layerlbl.name in model.povms:
+            if layerlbl.sslbls is None or (
+                model.state_space.num_tensor_product_blocks == 1
+                and layerlbl.sslbls == model.state_space.tensor_product_block_labels(0)
+            ):
+                return model.povms[layerlbl.name]
+            return _povm.MarginalizedPOVM(model.povms[layerlbl.name], model.state_space, layerlbl.sslbls)
+        try:
+            povmName = _ot.effect_label_to_povm(layerlbl)
+        except ValueError:
+            povmName = None
+        if povmName is not None and povmName in model.povms:
+            sslbls = layerlbl.sslbls if isinstance(layerlbl, _Label) else None
+            mpovm_lbl = _Label(povmName, sslbls)
+            if sslbls is None or (
+                model.state_space.num_tensor_product_blocks == 1
+                and sslbls == model.state_space.tensor_product_block_labels(0)
+            ):
+                simplified = model.povms[povmName].simplify_effects(mpovm_lbl)
+            else:
+                mpovm = _povm.MarginalizedPOVM(model.povms[povmName], model.state_space, sslbls)
+                simplified = mpovm.simplify_effects(mpovm_lbl)
+            caches['povm-layers'].update(simplified)
+            if layerlbl in caches['povm-layers']:
+                return caches['povm-layers'][layerlbl]
+        raise KeyError("Could not build povm/effect for %s!" % str(layerlbl))
 
     def operation_layer_operator(self, model, layerlbl, caches):
         """

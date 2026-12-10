@@ -16,6 +16,7 @@ import collections as _collections
 from pygsti.modelmembers.povms.povm import POVM as _POVM
 from pygsti.modelmembers.povms import ComposedPOVMEffect as _ComposedPOVMEffect
 from pygsti.modelmembers.povms.staticeffect import StaticPOVMEffect as _StaticPOVMEffect
+from pygsti.modelmembers.povms.sumeffect import SumPOVMEffect as _SumPOVMEffect
 from pygsti.baseobjs.statespace import StateSpace as _StateSpace
 from pygsti.baseobjs.label import Label as _Label
 
@@ -69,9 +70,21 @@ class MarginalizedPOVM(_POVM):
             all_sslbls = all_sslbls.sole_tensor_product_block_labels
 
         #now all_sslbls is a tuple of labels, like sslbls_after_marginalizing
-        self.sslbls_to_marginalize = all_sslbls
-        self.sslbls_after_marginalizing = sslbls_after_marginalizing
-        self.indices_to_keep = tuple([list(all_sslbls).index(l) for l in sslbls_after_marginalizing])
+        all_sslbls_list = list(all_sslbls)
+        indices = []
+        for l in sslbls_after_marginalizing:
+            if l not in all_sslbls_list:
+                raise ValueError(
+                    f"Target state-space label {l!r} is not in the parent POVM's state space {tuple(all_sslbls_list)}."
+                )
+            indices.append(all_sslbls_list.index(l))
+        if len(set(indices)) != len(indices):
+            raise ValueError(
+                f"Duplicate state-space labels in marginalized target {tuple(sslbls_after_marginalizing)!r}."
+            )
+        self.sslbls_to_marginalize = tuple(all_sslbls_list)
+        self.sslbls_after_marginalizing = tuple(sslbls_after_marginalizing)
+        self.indices_to_keep = tuple(indices)
 
         #Note: we could add special, more efficient, logic when self.povm_to_marginalize is a ComputationalBasisPOVM
         elements_to_sum = {}
@@ -84,7 +97,12 @@ class MarginalizedPOVM(_POVM):
         self._elements_to_sum = {k: tuple(v) for k, v in elements_to_sum.items()}  # convert to tuples
         super(MarginalizedPOVM, self).__init__(self.povm_to_marginalize.state_space, self.povm_to_marginalize.evotype,
                                                rep=None)  # TODO - make marginalized POVM rep type?
-        self.init_gpindices()  # initialize gpindices and subm_rpindices from sub-members
+        parent = self.povm_to_marginalize.parent
+        if parent is not None and self.povm_to_marginalize.gpindices is not None:
+            num_new = self.allocate_gpindices(0, parent)
+            assert num_new == 0, f"MarginalizedPOVM unexpectedly allocated {num_new} new parameters!"
+        else:
+            self.init_gpindices()  # initialize gpindices and subm_rpindices from sub-members
 
     def to_memoized_dict(self, mmg_memo):
         """Create a serializable dict with references to other objects in the memo.
@@ -113,7 +131,7 @@ class MarginalizedPOVM(_POVM):
 
     @classmethod
     def _from_memoized_dict(cls, mm_dict, serial_memo):
-        return cls(serial_memo[mm_dict['submembrers'][0]], mm_dict['statespace_labels_to_marginalize'],
+        return cls(serial_memo[mm_dict['submembers'][0]], mm_dict['statespace_labels_to_marginalize'],
                    mm_dict['statespace_labels_after_marginalizing'])
 
     def _is_similar(self, other, rtol, atol):
@@ -183,20 +201,43 @@ class MarginalizedPOVM(_POVM):
                 return ret  # ensure we return an effect for our parent!
 
         if key in self:  # calls __contains__ to efficiently check for membership
-            #create effect vector now that it's been requested (lazy creation)
-            #FUTURE: maybe have a "SumPOVMEffect" that can add spamvecs to preserve parameterization and avoid dense reps
-            effect_vec = None  # Note: currently all marginalized POVMs are *static*, since
-            # we don't have a good general way to add parameterized effect vectors.
+            parent_keys = self._elements_to_sum[key]
+            if len(parent_keys) == 1:
+                # Relabel-only permutation: hand back the parent's own (parameterized) effect object
+                # directly so parameters, gpindices, and derivatives carry through unchanged.
+                effect = self.povm_to_marginalize[parent_keys[0]]
+                _collections.OrderedDict.__setitem__(self, key, effect)
+                return effect
 
-            for k in self._elements_to_sum[key]:
-                e = self.povm_to_marginalize[k]
-                if effect_vec is None:
-                    effect_vec = e.to_dense()
-                else:
-                    effect_vec += e.to_dense()
-            rep = e.effect_vec._rep if isinstance(e, _ComposedPOVMEffect) else e._rep
-            effect = _StaticPOVMEffect(effect_vec, rep.basis, self._evotype)
-            assert(effect.allocate_gpindices(0, self.parent) == 0)  # functional! (do not remove)
+            # Strict subset marginalization: preserve parent parameterization & derivatives
+            effects = [self.povm_to_marginalize[k] for k in parent_keys]
+            if all(e.num_params == 0 for e in effects):
+                effect_vec = sum(e.to_dense() for e in effects)
+                e0 = effects[0]
+                rep = e0.effect_vec._rep if isinstance(e0, _ComposedPOVMEffect) else e0._rep
+                basis = getattr(e0, '_basis', getattr(rep, 'basis', None))
+                effect = _StaticPOVMEffect(effect_vec, basis, self._evotype)
+                assert(effect.allocate_gpindices(0, self.parent) == 0)
+            elif all(isinstance(e, _ComposedPOVMEffect) and e.error_map is effects[0].error_map for e in effects):
+                # Shared error map: sum the static ideal effect vectors and wrap once with the shared error map.
+                # Allocate static_eff to error_map's parent first so ComposedPOVMEffect.init_gpindices() keeps
+                # error_map's existing parent and gpindices intact without mutating error_map or its submembers.
+                e0 = effects[0]
+                summed_static_vec = sum(e.effect_vec.to_dense() for e in effects)
+                basis = getattr(e0.effect_vec, '_basis', getattr(e0.effect_vec._rep, 'basis', None))
+                static_eff = _StaticPOVMEffect(summed_static_vec, basis, self._evotype)
+                orig_parent = e0.error_map.parent
+                if orig_parent is not None and e0.error_map.gpindices_are_allocated(orig_parent):
+                    assert(static_eff.allocate_gpindices(0, orig_parent) == 0)
+                effect = _ComposedPOVMEffect(static_eff, e0.error_map)
+                if self.parent is not None and effect.parent is not self.parent:
+                    num_new = effect.allocate_gpindices(0, self.parent)
+                    assert(num_new == 0)
+            else:
+                effect = _SumPOVMEffect(effects)
+                if self.parent is not None and effect.parent is not self.parent:
+                    num_new = effect.allocate_gpindices(0, self.parent)
+                    assert(num_new == 0)
             _collections.OrderedDict.__setitem__(self, key, effect)
             return effect
         else: raise KeyError("%s is not an outcome label of this MarginalizedPOVM" % key)
