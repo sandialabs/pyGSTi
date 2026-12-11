@@ -603,14 +603,21 @@ class LineLabelsPOVMInferenceTester(BaseCase):
         s_star = c_star.sandwich((Label('rho0'),), (Label('Mdefault', (0,)),))
         self.assertEqual(s_star.line_labels, ('*',))
         self.assertEqual(s_star[-1], Label('Mdefault', (0,)))
+        a_star = c_star + (Label('Mdefault', (0,)),)
+        self.assertEqual(a_star.line_labels, ('*',))
+        self.assertEqual(a_star[-1], Label('Mdefault', (0,)))
 
         c_perm = Circuit([('Gxpi2', 0)], line_labels=(1, 0))
         s_perm = c_perm.sandwich((Label('rho0'),), (Label('Mdefault', (1, 0)),))
         self.assertEqual(s_perm.line_labels, (1, 0))
+        a_perm = c_perm + (Label('Mdefault', (1, 0)),)
+        self.assertEqual(a_perm.line_labels, (1, 0))
 
         c_mixed = Circuit([('Gxpi2', 'a')], line_labels=('a', 0))
         s_mixed = c_mixed.sandwich((Label('rho0'),), (Label('Mdefault', (0,)),))
         self.assertEqual(s_mixed.line_labels, ('a', 0))
+        a_mixed = c_mixed + (Label('Mdefault', (0,)),)
+        self.assertEqual(a_mixed.line_labels, ('a', 0))
 
     def test_instruments_on_wildcard_circuits_regression(self):
         from pygsti.modelpacks import smq1Q_XYI

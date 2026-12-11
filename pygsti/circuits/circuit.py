@@ -953,12 +953,9 @@ class Circuit(object):
 
         if not isinstance(x, Circuit):
             assert(all([isinstance(l, _Label) for l in x])), "Only Circuits and Label-tuples can be added to Circuits!"
-            new_line_labels = set(sum([l.sslbls for l in x if l.sslbls is not None],
-                                      self._line_labels)) #trick for concatenating multiple tuples
-            #new_line_labels.update(self._line_labels)
-            new_line_labels = sorted(new_line_labels)
+            new_line_labels = self._merge_line_labels(x)
             # x's layers are appended after ours, so our indices keep their positions
-            return Circuit._fastinit(self.layertup + x, new_line_labels, editable=False,
+            return Circuit._fastinit(self.layertup + tuple(x), new_line_labels, editable=False,
                                      compilable_layer_indices_tup=self._compilable_layer_indices_tup)
 
         #Add special line label handling to deal with the special global idle circuits (which have no line labels
@@ -1033,6 +1030,12 @@ class Circuit(object):
                                  stringrep=s, occurrence=None,
                                  compilable_layer_indices_tup=new_compilable_indices)
 
+    def _merge_line_labels(self, labels: Sequence[_Label]) -> tuple:
+        extra_sslbls = [q for l in labels if l.sslbls is not None for q in l.sslbls]
+        if not extra_sslbls or self._line_labels == ('*',):
+            return self._line_labels
+        return tuple(dict.fromkeys(self._line_labels + tuple(extra_sslbls)))
+
     def sandwich(self, x, y) -> Circuit:
         """
         Method for sandwiching labels around this circuit.
@@ -1054,11 +1057,7 @@ class Circuit(object):
         assert(isinstance(x, tuple) and isinstance(y, tuple)), 'Only tuples of labels are currently supported by `sandwich` method.'
         combined_sandwich_labels = x + y
         assert(all([isinstance(l, _Label) for l in combined_sandwich_labels])), "Only Circuits and Label-tuples can be added to Circuits!"
-        extra_sslbls = [q for l in combined_sandwich_labels if l.sslbls is not None for q in l.sslbls]
-        if not extra_sslbls or self._line_labels == ('*',):
-            new_line_labels = self._line_labels
-        else:
-            new_line_labels = tuple(dict.fromkeys(self._line_labels + tuple(extra_sslbls)))
+        new_line_labels = self._merge_line_labels(combined_sandwich_labels)
         return Circuit._fastinit(x + self.layertup + y, new_line_labels, editable=False)
 
     def repeat(self, ntimes: int, expand: Union[Literal["default"], bool]="default") -> Circuit:

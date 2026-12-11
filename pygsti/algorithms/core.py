@@ -399,8 +399,8 @@ def _with_explicit_povm(model: _OpModel, ckt: _circuits.Circuit, povm_lbl: _Labe
         if ckt[-1] in prim_povms or any(ckt[-1].name == p.name for p in prim_povms):
             if ckt[-1] == povm_lbl:
                 return ckt
-            return ckt[:-1].sandwich((), (povm_lbl,))
-    return ckt.sandwich((), (povm_lbl,))
+            return ckt[:-1] + (povm_lbl,)
+    return ckt + (povm_lbl,)
 
 
 def _lgst_matrix_dims(model, prep_fiducials, effect_fiducials):
@@ -565,7 +565,7 @@ def _construct_b(prep_fiducials, model):
     for k, rhostr in enumerate(prep_fiducials):
         #Build fiducial | rho_k > := Circuit(prepSpec[0:-1]) | rhoVec[ prepSpec[-1] ] >
         # B[:,k] = st[:,0] # rho_k == kth column of B
-        probs = model.probabilities(rhostr.sandwich((), (tmp_povm_lbl,)))
+        probs = model.probabilities(rhostr + (tmp_povm_lbl,))
         B[:, k] = [probs[("E%d" % i,)] for i in range(dim)]  # CHECK will this work?
 
     del model.povms['M_lgst_tmp_povm']
