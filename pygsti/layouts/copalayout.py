@@ -186,7 +186,13 @@ class CircuitOutcomeProbabilityArrayLayout(_NicelySerializable):
         # If we don't need to expand the instruments and POVMs, then just use the outcomes
         # given in the dataset or by the op container.
         if dataset is not None:
-            present_outcomes = {i: dataset[ds_c].outcomes for i, ds_c in enumerate(ds_circuits)}
+            observed = [dataset[c].unique_outcomes for c in ds_circuits]
+            if model is None:
+                present_outcomes = dict(enumerate(observed))
+            else:
+                present_outcomes = dict(enumerate(
+                    model._observed_outcomes_for_layout(unique_complete_circuits, observed)
+                ))
         else:
             present_outcomes = dict(enumerate(
                 model.bulk_circuit_outcomes(unique_complete_circuits)
@@ -195,7 +201,7 @@ class CircuitOutcomeProbabilityArrayLayout(_NicelySerializable):
         # Step3: create a dictionary of element indices by concatenating the present outcomes of all
         #  the circuits in order.
         elindex_outcome_tuples = _collections.OrderedDict(); k = 0
-        for i, c in enumerate(circuits):
+        for i in range(len(unique_circuits)):
             num_outcomes = len(present_outcomes[i])
             elindex_outcome_tuples[i] = tuple([(k + j, outcome) for j, outcome in enumerate(present_outcomes[i])])
             k += num_outcomes

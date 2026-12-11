@@ -15,13 +15,14 @@ from __future__ import annotations
 import bisect as _bisect
 import copy as _copy
 import itertools as _itertools
-from typing import Optional, Sequence, Union
+from typing import Literal, Optional, Sequence, Union, overload
 import uuid as _uuid
 import warnings as _warnings
 import collections as _collections
 import numpy as _np
 
 from pygsti.baseobjs import statespace as _statespace
+from pygsti.baseobjs.outcomelabeldict import OutcomeLabelDict as _OutcomeLabelDict
 from pygsti.baseobjs.nicelyserializable import NicelySerializable as _NicelySerializable
 from pygsti.models.layerrules import LayerRules as _LayerRules
 from pygsti.models.modelparaminterposer import LinearInterposer as _LinearInterposer
@@ -50,7 +51,7 @@ class _POVMResolver:
     """
     Per-call POVM resolver for :meth:`OpModel.split_circuits` and :meth:`OpModel.complete_circuits`.
 
-    Memoizes POVM resolution on ``(written_povm_or_None, line_labels)`` across a batch of circuits
+    Memoizes POVM resolution by written label, duration and register across a batch of circuits
     and collects circuits whose targets were inferred in non-model order so one aggregated
     :class:`BitstringConventionWarning` can be emitted at the end of the call.
     """
@@ -60,7 +61,7 @@ class _POVMResolver:
     strict: bool
     _primitive_povm_labels: set[_Label]
     _has_povms: bool
-    _cache: dict[tuple[Optional[_Label], Optional[tuple]], tuple[Optional[_Label], bool]]
+    _cache: dict[tuple[Optional[_Label], float, Optional[tuple]], tuple[Optional[_Label], bool]]
     _warned: list[tuple[_Circuit, _Label]]
 
     def __init__(
@@ -96,7 +97,8 @@ class _POVMResolver:
     def resolve(self, ckt: _Circuit) -> tuple[Optional[_Label], bool]:
         """Return ``(resolved_povm_lbl, ckt_ends_in_povm)`` for `ckt`."""
         written = len(ckt) > 0 and self.model._is_primitive_povm_layer_lbl(ckt[-1])
-        cache_key = (ckt[-1] if written else None, ckt._line_labels)
+        label = ckt[-1] if written else None
+        cache_key = (label, getattr(label, 'time', 0.0), ckt._line_labels)
         cached = self._cache.get(cache_key)
         if cached is None:
             cached = self._resolve_uncached(ckt, written)
@@ -457,6 +459,20 @@ class Model(_NicelySerializable):
         list[tuple]
         """
         return [self.circuit_outcomes(c) for c in circuits]
+
+    def _observed_outcomes_for_layout(
+        self,
+        completed_circuits: Sequence[_Circuit],
+        observed_outcomes_list: Sequence[tuple],
+    ) -> list[tuple]:
+        """
+        Filter and order `observed_outcomes_list` to the modeled outcomes for each circuit in `completed_circuits`.
+
+        The returned per-circuit tuple order defines the element order in dataset-backed layouts
+        (and must match the per-branch concatenation order relied on by forward simulators).
+        The base implementation returns the observed tuples as-is.
+        """
+        return [tuple(obs) for obs in observed_outcomes_list]
 
     def compute_num_outcomes(self, circuit):
         """
@@ -1504,6 +1520,16 @@ class OpModel(Model):
         
         return [tuple(_itertools.chain(*outcomes.values())) for outcomes in outcomes_list]  # concatenate outputs from all sep-povm-circuits
 
+    def _observed_outcomes_for_layout(
+        self,
+        completed_circuits: Sequence[_Circuit],
+        observed_outcomes_list: Sequence[tuple],
+    ) -> list[tuple]:
+        expanded = self.bulk_expand_instruments_and_separate_povm(
+            completed_circuits, observed_outcomes_list, completed_circuits=completed_circuits
+        )
+        return [tuple(_itertools.chain.from_iterable(branches.values())) for branches in expanded]
+
     def split_circuit(self, circuit, erroron=('prep', 'povm'), split_prep=True, split_povm=True):
         """
         Splits a circuit into prep_layer + op_layers + povm_layer components.
@@ -1576,10 +1602,10 @@ class OpModel(Model):
         return targets_tup
 
     def _infer_povm_lbl_from_line_labels(
-        self, povm_name: str, line_labels: Optional[tuple]
+        self, povm_lbl: _Label, line_labels: Optional[tuple]
     ) -> tuple[_Label, bool]:
         """
-        Infer explicit POVM targets for targetless POVM `povm_name` from `line_labels`.
+        Infer explicit POVM targets for targetless POVM `povm_lbl` from `line_labels`.
 
         Returns ``(resolved_label, warned)`` where ``warned`` is ``True`` iff targets were
         inferred from `line_labels` and differ from the model's exact state-space order
@@ -1591,17 +1617,17 @@ class OpModel(Model):
                 bad = tuple(q for q in line_labels if not self.state_space.contains_label(q))
                 raise ValueError(
                     f"Circuit line labels {tuple(line_labels)!r} include label(s) {bad!r} not in "
-                    f"model state space {self.state_space.state_space_labels!r} (for POVM {povm_name!r})."
+                    f"model state space {self.state_space.state_space_labels!r} (for POVM {povm_lbl.name!r})."
                 )
-            return _Label(povm_name), False
+            return povm_lbl, False
 
         block_labels = self.state_space.tensor_product_block_labels(0)
-        if line_labels is None or line_labels == ('*',):
-            return _Label(povm_name, block_labels), False
-        if self.state_space.is_entire_space(line_labels):
-            return _Label(povm_name, block_labels), False
-        targets = self._validate_povm_targets(povm_name, line_labels, "Circuit line labels")
-        return _Label(povm_name, targets), True
+        if line_labels in (None, ('*',)) or self.state_space.is_entire_space(line_labels):
+            targets = block_labels
+        else:
+            targets = self._validate_povm_targets(povm_lbl.name, line_labels, "Circuit line labels")
+        resolved = _Label(povm_lbl.name, targets, time=getattr(povm_lbl, 'time', None), args=povm_lbl.args or None)
+        return resolved, targets != block_labels
 
     def _resolve_written_povm_lbl(
         self,
@@ -1616,7 +1642,11 @@ class OpModel(Model):
         if povm_lbl in primitive_povm_labels_set and povm_lbl.sslbls is not None:
             return povm_lbl, False
         if povm_lbl.sslbls is None:
-            return self._infer_povm_lbl_from_line_labels(povm_lbl.name, line_labels)
+            resolved, inferred = self._infer_povm_lbl_from_line_labels(povm_lbl, line_labels)
+            if resolved.sslbls is not None and resolved in primitive_povm_labels_set:
+                raise ValueError(f"Ambiguous POVM: inferring targets for {povm_lbl} would select "
+                                 f"the independently stored POVM {resolved}.")
+            return resolved, inferred
         if self.state_space.num_tensor_product_blocks != 1:
             raise ValueError(
                 f"Explicit POVM {str(povm_lbl)!r} targets {povm_lbl.sslbls!r} are not supported on a "
@@ -1924,8 +1954,10 @@ class OpModel(Model):
 
             else:  # no more instruments to process: `cir` contains no instruments => add an expanded circuit
                 assert(circuit not in expanded_circuit_outcomes)  # shouldn't be possible to generate duplicates...
-                elabels = self._effect_labels_for_povm(povm_lbl) if (observed_outcomes is None) \
-                    else tuple(ootree.keys())
+                elabels = effect_label_dict[povm_lbl] if ootree is None else tuple(
+                    el for el in ootree if el in possible_lbls and running_outcomes + (el,) in observed_outcomes)
+                if observed_outcomes and not elabels:
+                    return
                 outcomes = tuple((running_outcomes + (elabel,) for elabel in elabels))
                 expanded_circuit_outcomes[_SeparatePOVMCircuit(circuit, povm_lbl, elabels)] = outcomes
 
@@ -1936,27 +1968,25 @@ class OpModel(Model):
         for povm_lbl, circuit_without_povm, expanded_circuit_outcomes, observed_outcomes in zip(povm_lbls, circuits_without_povm, 
                                                                                                 expanded_circuit_outcomes_list, 
                                                                                                 observed_outcomes_list):
-            ootree = create_tree(observed_outcomes) if observed_outcomes is not None else None  # tree of observed outcomes
-            # e.g. [('0','00'), ('0','01'), ('1','10')] ==> {'0': {'00': {}, '01': {}}, '1': {'10': {}}}
+            if observed_outcomes is not None:
+                observed_outcomes = dict.fromkeys(map(_OutcomeLabelDict.to_outcome, observed_outcomes))
+                possible_lbls = set(effect_label_dict[povm_lbl])
 
             if has_instruments:
+                ootree = create_tree(observed_outcomes) if observed_outcomes is not None else None
                 add_expanded_circuit_outcomes(circuit_without_povm, (), ootree, start=0)
             else:
-                # It may be helpful to cache the set of elabels for a POVM (maybe within the model?) because
-                # currently the call to _effect_labels_for_povm may be a bottleneck.  It's needed, even when we have
-                # observed outcomes, because there may be some observed outcomes that aren't modeled (e.g. leakage states)
                 if observed_outcomes is None:
                     elabels = effect_label_dict[povm_lbl]
                 else:
-                    possible_lbls = set(effect_label_dict[povm_lbl])
-                    elabels = tuple([oo for oo in ootree.keys() if oo in possible_lbls])
+                    elabels = tuple(o[0] for o in observed_outcomes if len(o) == 1 and o[0] in possible_lbls)
                 outcomes = tuple(((elabel,) for elabel in elabels))
                 expanded_circuit_outcomes[_SeparatePOVMCircuit(circuit_without_povm, povm_lbl, elabels)] = outcomes
 
-            if ootree and not any(expanded_circuit_outcomes.values()):
-                obs_preview = tuple(ootree.keys())
+            if observed_outcomes and not any(expanded_circuit_outcomes.values()):
+                obs_preview = tuple(observed_outcomes)
                 raise ValueError(
-                    f"None of the observed outcomes (leading labels {obs_preview!r}) for circuit "
+                    f"None of the observed outcomes {obs_preview!r} for circuit "
                     f"{circuit_without_povm.str!r} match the effect labels {effect_label_dict[povm_lbl]!r} "
                     f"of POVM {povm_lbl!s}. If the dataset contains outcomes for a different register "
                     f"width (e.g. full-register bitstrings for a subset-line circuit), append an explicit "
@@ -1965,6 +1995,30 @@ class OpModel(Model):
                 )
 
         return expanded_circuit_outcomes_list
+
+    @overload
+    def complete_circuits(
+        self, circuits: Sequence[_Circuit], prep_lbl_to_prepend: Optional[Union[_Label, str]] = None,
+        povm_lbl_to_append: Optional[Union[_Label, str]] = None, return_split: Literal[False] = False,
+    ) -> list[_Circuit]: ...
+
+    @overload
+    def complete_circuits(
+        self, circuits: Sequence[_Circuit], prep_lbl_to_prepend: Optional[Union[_Label, str]] = None,
+        povm_lbl_to_append: Optional[Union[_Label, str]] = None, *, return_split: Literal[True],
+    ) -> tuple[list[_Circuit], list[tuple]]: ...
+
+    @overload
+    def complete_circuits(
+        self, circuits: Sequence[_Circuit], prep_lbl_to_prepend: Optional[Union[_Label, str]],
+        povm_lbl_to_append: Optional[Union[_Label, str]], return_split: Literal[True],
+    ) -> tuple[list[_Circuit], list[tuple]]: ...
+
+    @overload
+    def complete_circuits(
+        self, circuits: Sequence[_Circuit], prep_lbl_to_prepend: Optional[Union[_Label, str]] = None,
+        povm_lbl_to_append: Optional[Union[_Label, str]] = None, return_split: bool = False,
+    ) -> Union[list[_Circuit], tuple[list[_Circuit], list[tuple]]]: ...
 
     def complete_circuits(
         self,
@@ -2023,6 +2077,8 @@ class OpModel(Model):
     ) -> Union[list[_Circuit], tuple[list[_Circuit], list[tuple]]]:
         if prep_lbl_to_prepend is None:
             prep_lbl_to_prepend = self._default_primitive_prep_layer_lbl()
+        elif isinstance(prep_lbl_to_prepend, str):
+            prep_lbl_to_prepend = _Label(prep_lbl_to_prepend)
 
         primitive_prep_labels = set(self.primitive_prep_labels)
         resolver = _POVMResolver(self, povm_lbl_to_append=povm_lbl_to_append, strict=True)
@@ -2038,6 +2094,8 @@ class OpModel(Model):
             else:
                 if prep_lbl_to_prepend is None:
                     raise ValueError(f"Missing state prep in {ckt.str} and there's no default!")
+                if prep_lbl_to_prepend not in primitive_prep_labels:
+                    raise ValueError(f"Preparation {prep_lbl_to_prepend!s} is not a state prep of this model.")
                 prep_lbl = prep_lbl_to_prepend
                 prefix = (prep_lbl_to_prepend,)
 
@@ -2362,7 +2420,7 @@ class OpModel(Model):
         if sole_lbl.sslbls is not None or sslbls is None:
             return sole_lbl
         try:
-            resolved, _ = self._infer_povm_lbl_from_line_labels(sole_lbl.name, sslbls)
+            resolved, _ = self._infer_povm_lbl_from_line_labels(sole_lbl, sslbls)
         except ValueError:
             return None
         return resolved

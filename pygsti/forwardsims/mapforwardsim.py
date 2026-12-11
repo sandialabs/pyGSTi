@@ -55,6 +55,7 @@ class SimpleMapForwardSimulator(_ForwardSimulator):
 
     def _compute_circuit_outcome_probabilities(self, array_to_fill, circuit, outcomes, resource_alloc, time=None):
         expanded_circuit_outcomes = self.model.expand_instruments_and_separate_povm(circuit, outcomes)
+        array_to_fill[:] = 0.0  # requested outcomes outside the model have zero probability
         outcome_to_index = {outc: i for i, outc in enumerate(outcomes)}
         for spc, spc_outcomes in expanded_circuit_outcomes.items():  # spc is a SeparatePOVMCircuit
             # Note: `spc.circuit_without_povm` *always* begins with a prep label.
@@ -363,8 +364,7 @@ class MapForwardSimulator(_DistributableForwardSimulator, SimpleMapForwardSimula
                                                                                         observed_outcomes_list = unique_outcomes_list, 
                                                                                         completed_circuits= completed_circuits)
         
-        expanded_circuit_cache = {ckt: expanded_ckt for ckt,expanded_ckt in zip(completed_circuits, expanded_circuit_outcome_list)}                
-        cache['expanded_and_separated_circuits'] = expanded_circuit_cache
+        cache['expanded_and_separated_circuits'] = dict(zip(circuits, expanded_circuit_outcome_list))
 
         return cache
 

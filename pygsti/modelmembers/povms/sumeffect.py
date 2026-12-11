@@ -11,12 +11,15 @@ The SumPOVMEffect class and supporting functionality.
 #***************************************************************************************************
 
 from __future__ import annotations
-from typing import Any, Tuple, TYPE_CHECKING
+from typing import Any, Sequence, Tuple, TYPE_CHECKING
 if TYPE_CHECKING:
     import torch as _torch
 
 import numpy as _np
 
+from pygsti.baseobjs.statespace import StateSpace as _StateSpace
+from pygsti.evotypes.basereps import StateRep as _StateRep
+from pygsti.modelmembers.povms.effect import POVMEffect as _POVMEffect
 from pygsti.modelmembers import modelmember as _modelmember
 from pygsti.modelmembers.povms.conjugatedeffect import ConjugatedStatePOVMEffect as _ConjugatedStatePOVMEffect
 from pygsti.modelmembers.states.fullstate import FullState as _FullState
@@ -40,6 +43,53 @@ def _fill_leaf_member_vectors(member, target_gpindices, v, seen):
             _fill_leaf_member_vectors(sub, target_gpindices, v, seen)
     else:
         v[local_inds] = member.to_vector()
+
+
+class _IncoherentSumRep:
+    """Evaluate a coarse-grained outcome on a pure state via the Born rule for each summand."""
+
+    effects: tuple[_POVMEffect, ...]
+    state_space: _StateSpace
+
+    def __init__(self, effects: Sequence[_POVMEffect]) -> None:
+        self.effects = tuple(effects)
+        self.state_space = effects[0].state_space
+
+    def probability(self, state: _StateRep) -> float:
+        return sum(effect._rep.probability(state) for effect in self.effects)
+
+
+class IncoherentSumPOVMEffect(_POVMEffect):
+    """Sum of pure-state measurement effects, which need not itself be rank one."""
+
+    _rep: _IncoherentSumRep
+
+    def __init__(self, effects: Sequence[_POVMEffect]) -> None:
+        super().__init__(_IncoherentSumRep(effects), effects[0].evotype)
+        self.init_gpindices()
+
+    @classmethod
+    def _from_memoized_dict(cls, mm_dict: dict, serial_memo: dict) -> IncoherentSumPOVMEffect:
+        return cls([serial_memo[i] for i in mm_dict['submembers']])
+
+    def submembers(self) -> tuple[_POVMEffect, ...]:
+        return self._rep.effects
+
+    @property
+    def num_params(self) -> int:
+        return len(self.gpindices_as_array())
+
+    def to_vector(self) -> _np.ndarray:
+        vector = _np.empty(self.num_params, 'd')
+        seen = set()
+        for effect in self.submembers():
+            _fill_leaf_member_vectors(effect, self.gpindices, vector, seen)
+        return vector
+
+    def from_vector(self, v: _np.ndarray, close: bool = False, dirty_value: bool = True) -> None:
+        for effect, indices in zip(self.submembers(), self._submember_rpindices):
+            effect.from_vector(v[indices], close, dirty_value)
+        self.dirty = dirty_value
 
 
 class SumPOVMEffect(_ConjugatedStatePOVMEffect, _Torchable):

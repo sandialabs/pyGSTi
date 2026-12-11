@@ -10,11 +10,19 @@ Defines the WeakForwardSimulator calculator class
 # http://www.apache.org/licenses/LICENSE-2.0 or in the LICENSE file in the root pyGSTi directory.
 #***************************************************************************************************
 
+from __future__ import annotations
+
+from functools import partial
+from typing import Callable
+
 import numpy as _np
 import time as _time
 
 from pygsti.forwardsims.forwardsim import ForwardSimulator as _ForwardSimulator
 from pygsti.baseobjs import outcomelabeldict as _ld
+from pygsti.baseobjs.resourceallocation import ResourceAllocation as _ResourceAllocation
+from pygsti.circuits import Circuit as _Circuit
+from pygsti.layouts.copalayout import CircuitOutcomeProbabilityArrayLayout as _COPALayout
 
 
 class WeakForwardSimulator(_ForwardSimulator):
@@ -26,6 +34,9 @@ class WeakForwardSimulator(_ForwardSimulator):
     rely heavily on implementing the _compute_sparse_circuit_outcome_probabilities
     function of ForwardSimulators.
     """
+
+    shots: int
+    base_seed: int
 
     def __init__(self, shots, model=None, base_seed=None):
         """
@@ -72,40 +83,58 @@ class WeakForwardSimulator(_ForwardSimulator):
             An outcome label for the single shot sampled
         """
 
-        #Default implementation assumes evotype can propagate state vectors, like 'statevec'.
-        assert(time is None), "WeakForwardSimulator cannot be used to simulate time-dependent circuits yet"
-        assert(resource_alloc is None), "WeakForwardSimulator cannot use a resource_alloc for one shot."
+        assert resource_alloc is None, "WeakForwardSimulator cannot use a resource_alloc for one shot."
+        return self._prepare_sampler(circuit, time)(rand_state)
 
-        #prep_label, op_labels, povm_label = self.model.split_circuit(spc_circuit)
-        spc_dict = self.model.expand_instruments_and_separate_povm(circuit,
-                                                                observed_outcomes=None)  # FUTURE: observed outcomes?
-        assert(len(spc_dict) == 1), "Circuits with instruments are not supported by weak forward simulator (yet)"
-        spc = next(iter(spc_dict.keys()))  # first & only SeparatePOVMCircuit
+    def _prepare_sampler(
+        self, circuit: _Circuit, time: float | None,
+    ) -> Callable[[_np.random.RandomState], str | tuple]:
+        """Resolve the circuit's operations and measurement once for all local shots."""
+        assert time is None, "WeakForwardSimulator cannot be used to simulate time-dependent circuits yet"
+        if not (len(circuit) >= 2
+                and self.model._is_primitive_prep_layer_lbl(circuit[0])
+                and self.model._is_primitive_povm_layer_lbl(circuit[-1])
+                and (circuit[-1].sslbls is not None
+                     or self.model.state_space.num_tensor_product_blocks != 1)):
+            circuit = self.model.complete_circuit(circuit)
+        layers, povm_label = circuit[:-1], circuit[-1]
+        if self.model._has_instruments():
+            [branches] = self.model.bulk_expand_instruments_and_separate_povm([circuit], completed_circuits=[circuit])
+            assert len(branches) == 1, "Circuits with instruments are not supported by weak forward simulator (yet)"
+            spc = next(iter(branches))
+            layers, povm_label = spc.circuit_without_povm, spc.povm_label
+        prep = self.model.circuit_layer_operator(layers[0], 'prep')._rep
+        operations = [self.model._circuit_layer_operator(label, 'op')._rep for label in layers[1:]]
+        povm = self.model._circuit_layer_operator(povm_label, 'povm')
+        effects = [(label, effect._rep) for label, effect in povm.items()] if povm._rep is None else ()
 
-        prep_label = spc.circuit_without_povm[0]  # I think this is always present in SeparatePOVMCircuit objects
-        op_labels = spc.circuit_without_povm[1:]
+        def sample(rand_state: _np.random.RandomState) -> str | tuple:
+            state = prep.actionable_staterep()
+            for op in operations:
+                state = op.acton_random(state, rand_state)
+            if povm._rep is not None:
+                return povm._rep.sample_outcome(state, rand_state)
+            threshold = rand_state.rand()
+            cumulative = 0.0
+            for label, effect in effects:
+                cumulative += effect.probability(state)
+                if threshold < cumulative:
+                    return label
+            raise ValueError(f"WeakForwardSimulator probabilities sum to {cumulative} < 1.")
 
-        st = self.model.circuit_layer_operator(prep_label, 'prep')._rep.actionable_staterep()
-        for op_label in op_labels:
-            oprep = self.model._circuit_layer_operator(op_label, 'op')._rep
-            st = oprep.acton_random(st, rand_state)
+        return sample
 
-        povmrep = self.model.circuit_layer_operator(spc.povm_label, 'povm')._rep
-        if povmrep is None:
-            r = rand_state.rand()  # random number in [0,1]
-            x = 0
-            for elbl, full_elbl in zip(spc.effect_labels, spc.full_effect_labels):
-                erep = self.model._circuit_layer_operator(full_elbl, 'povm')._rep
-                x += erep.probability(st)  # outcome probability
-                if r <= x:
-                    return elbl  # outcome label
-            raise ValueError("WeakForwardSimulator failure because probabilties add to %f < 1!" % x)
-        else:
-            return povmrep.sample_outcome(st, rand_state)
-
-        #raise NotImplementedError("WeakForwardSimulator-derived classes should implement this!")
+    def probs(self, circuit: _Circuit, outcomes: tuple | list | None = None, time: float | None = None,
+              resource_alloc: _ResourceAllocation | None = None) -> _ld.OutcomeLabelDict:
+        """Sample one circuit after resolving its preparation and measurement."""
+        return super().probs(self.model.complete_circuit(circuit), outcomes, time, resource_alloc)
 
     def _compute_sparse_circuit_outcome_probabilities(self, circuit, resource_alloc, time=None):
+        if type(self)._compute_circuit_outcome_for_shot is WeakForwardSimulator._compute_circuit_outcome_for_shot:
+            sample = self._prepare_sampler(circuit, time)
+        else:
+            # Custom weak simulators supply their own single-shot evolution.
+            sample = partial(self._compute_circuit_outcome_for_shot, circuit, None, time)
         probs = _ld.OutcomeLabelDict()
 
         comm = None if resource_alloc is None else resource_alloc.comm
@@ -114,7 +143,7 @@ class WeakForwardSimulator(_ForwardSimulator):
             for i in range(self.shots):
                 rand_state = _np.random.RandomState(self.base_seed + i)
 
-                outcome = self._compute_circuit_outcome_for_shot(circuit, None, time, rand_state)
+                outcome = sample(rand_state)
                 if outcome in probs:
                     probs[outcome] += 1.0 / self.shots
                 else:
@@ -137,7 +166,7 @@ class WeakForwardSimulator(_ForwardSimulator):
             outcomes_per_rank = []
             for i in range(shots_per_rank):
                 rand_state = _np.random.RandomState(self.base_seed + seed_offset + i)
-                outcomes_per_rank.append(self._compute_circuit_outcome_for_shot(circuit, None, time, rand_state))
+                outcomes_per_rank.append(sample(rand_state))
 
             # Collect all outcomes
             outcomes = comm.gather(outcomes_per_rank, root=0)
@@ -165,7 +194,7 @@ class WeakForwardSimulator(_ForwardSimulator):
         sparse_probs = self._compute_sparse_circuit_outcome_probabilities(circuit, resource_alloc, time)
 
         for i, outcome in enumerate(outcomes):
-            array_to_fill[i] = sparse_probs[outcome]
+            array_to_fill[i] = sparse_probs.get(outcome, 0.0)
 
     def bulk_probs(self, circuits, clip_to=None, resource_alloc=None, smartc=None):
         """
@@ -194,4 +223,9 @@ class WeakForwardSimulator(_ForwardSimulator):
             A dictionary such that `probs[circuit]` is an ordered dictionary of
             outcome probabilities whose keys are outcome labels.
         """
-        return {circ: self._compute_sparse_circuit_outcome_probabilities(circ, resource_alloc) for circ in circuits}
+        if isinstance(circuits, _COPALayout):
+            return super().bulk_probs(circuits, clip_to, resource_alloc, smartc)
+        circuits = list(circuits)
+        completed = self.model.complete_circuits(circuits)
+        return {original: self._compute_sparse_circuit_outcome_probabilities(circuit, resource_alloc)
+                for original, circuit in zip(circuits, completed)}

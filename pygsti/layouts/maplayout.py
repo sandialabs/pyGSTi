@@ -53,7 +53,22 @@ class _MapCOPALayoutAtom(_DistributableAtom):
         The maximum allowed cache size, given as number of quantum states.
     """
 
-    def __init__(self, unique_complete_circuits, ds_circuits, group, model,
+    table: _PrefixTable
+    jac_table: _PrefixTableJacobian
+    rho_labels: list
+    op_labels: list
+    povm_labels: list
+    full_effect_labels: set
+    elabel_lookup: dict
+    orig_indices_by_expcircuit: dict
+    unique_indices_by_expcircuit: dict
+    elbl_indices_by_expcircuit: dict
+    elindices_by_expcircuit: dict
+    outcomes_by_expcircuit: dict
+    povm_and_elbls_by_expcircuit: dict
+    elindex_outcome_tuples: dict
+
+    def __init__(self, unique_circuits, unique_complete_circuits, ds_circuits, group, model,
                  dataset, max_cache_size, 
                  circuit_param_dependencies=None, param_circuit_dependencies=None, 
                  expanded_complete_circuit_cache = None):
@@ -65,7 +80,7 @@ class _MapCOPALayoutAtom(_DistributableAtom):
             expanded_complete_circuit_cache = dict()
 
         for i in group:
-            d = expanded_complete_circuit_cache.get(unique_complete_circuits[i], None)
+            d = expanded_complete_circuit_cache.get(unique_circuits[i])
             if d is None:
                 unique_observed_outcomes = None if (dataset is None) else dataset[ds_circuits[i]].unique_outcomes
                 d = model.expand_instruments_and_separate_povm(unique_complete_circuits[i], unique_observed_outcomes)
@@ -88,20 +103,20 @@ class _MapCOPALayoutAtom(_DistributableAtom):
             self.jac_table = _PrefixTableJacobian(expanded_circuits, max_cache_size, expanded_param_circuit_depend)
 
         #Create circuit element <=> integer index lookups for speed
-        all_rholabels = set()
-        all_oplabels = set()
+        all_rholabels = {}
+        all_oplabels = {}
         all_elabels = set()
-        all_povmlabels = set()
+        all_povmlabels = {}
         for expanded_circuit_infos in expanded_circuit_info_by_unique.values():
             for sep_povm_c in expanded_circuit_infos:
-                all_rholabels.add(sep_povm_c.circuit_without_povm[0])
-                all_oplabels.update(sep_povm_c.circuit_without_povm[1:])
+                all_rholabels[sep_povm_c.circuit_without_povm[0]] = None
+                all_oplabels.update(dict.fromkeys(sep_povm_c.circuit_without_povm[1:]))
                 all_elabels.update(sep_povm_c.full_effect_labels)
-                all_povmlabels.add(sep_povm_c.povm_label)
+                all_povmlabels[sep_povm_c.povm_label] = None
 
-        self.rho_labels = sorted(all_rholabels)
-        self.op_labels = sorted(all_oplabels)
-        self.povm_labels = sorted(all_povmlabels)
+        self.rho_labels = list(all_rholabels)
+        self.op_labels = list(all_oplabels)
+        self.povm_labels = list(all_povmlabels)
         self.full_effect_labels = all_elabels
         self.elabel_lookup = {elbl: i for i, elbl in enumerate(self.full_effect_labels)}
 
@@ -281,7 +296,7 @@ class MapCOPALayout(_DistributableCOPALayout):
         #values are lists of model parameters upon which that circuit depends.
         if model.sim.calclib is _importlib.import_module("pygsti.forwardsims.mapforwardsim_calc_generic") and model.param_interposer is None:
             circ_param_map, param_circ_map = model.circuit_parameter_dependence(unique_complete_circuits, return_param_circ_map=True)
-            uniq_comp_circs_param_depend = list(circ_param_map.values())
+            uniq_comp_circs_param_depend = [circ_param_map[c] for c in unique_complete_circuits]
             uniq_comp_param_circs_depend = param_circ_map
         else : 
             circ_param_map = None
@@ -306,7 +321,7 @@ class MapCOPALayout(_DistributableCOPALayout):
         
 
         def _create_atom(group):
-            return _MapCOPALayoutAtom(unique_complete_circuits, ds_circuits, group,
+            return _MapCOPALayoutAtom(unique_circuits, unique_complete_circuits, ds_circuits, group,
                                       model, dataset, max_cache_size,
                                       circuit_param_dependencies= uniq_comp_circs_param_depend,
                                       param_circuit_dependencies= uniq_comp_param_circs_depend,

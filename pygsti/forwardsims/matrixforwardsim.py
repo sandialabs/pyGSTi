@@ -511,68 +511,29 @@ class SimpleMatrixForwardSimulator(_ForwardSimulator):
 
     def _compute_circuit_outcome_probabilities(self, array_to_fill, circuit, outcomes, resource_alloc, time=None):
         """
-        Compute probabilities of a multiple "outcomes" for a single circuit.
-
-        The outcomes correspond to `circuit` sandwiched between `rholabel` (a state preparation)
-        and the multiple effect labels in `elabels`.
-
-        Parameters
-        ----------
-        rholabel : Label
-            The state preparation label.
-
-        elabels : list
-            A list of :class:`Label` objects giving the *simplified* effect labels.
-
-        circuit : Circuit or tuple
-            A tuple-like object of *simplified* gates (e.g. may include
-            instrument elements like 'Imyinst_0')
-
-        use_scaling : bool, optional
-            Whether to use a post-scaled product internally.  If False, this
-            routine will run slightly faster, but with a chance that the
-            product will overflow and the subsequent trace operation will
-            yield nan as the returned probability.
-
-        time : float, optional
-            The *start* time at which `circuit` is evaluated.
-
-        Returns
-        -------
-        numpy.ndarray
-            An array of floating-point probabilities, corresponding to
-            the elements of `elabels`.
+        Compute the requested outcome probabilities from the circuit's matrix product.
+        Outcomes outside the model receive probability zero on a partial match.
         """
-        use_scaling = False  # Hardcoded for now
         assert(time is None), "MatrixForwardSimulator cannot be used to simulate time-dependent circuits"
 
         expanded_circuit_outcomes = self.model.expand_instruments_and_separate_povm(circuit, outcomes)
+        array_to_fill[:] = 0.0  # requested outcomes outside the model have zero probability
         outcome_to_index = {outc: i for i, outc in enumerate(outcomes)}
         for spc, spc_outcomes in expanded_circuit_outcomes.items():  # spc is a SeparatePOVMCircuit
+            if not spc_outcomes:
+                continue
             indices = [outcome_to_index[o] for o in spc_outcomes]
             rholabel = spc.circuit_without_povm[0]
             circuit_ops = spc.circuit_without_povm[1:]
-            rho, Es = self._rho_es_from_spam_tuples(rholabel, spc.full_effect_labels)
-            #shapes: rho = (N,1), Es = (len(elabels),N)
-
-            if use_scaling:
-                old_err = _np.seterr(over='ignore')
-                G, scale = self.model.sim.product(circuit_ops, True)
-                # TODO - add a ".dense_space_type" attribute of evotype that == either "Hilbert" or "Hilbert-Schmidt"?
-                if self.model.evotype == "statevec":
-                    ps = _np.real(_np.abs(_np.dot(Es, _np.dot(G, rho)) * scale)**2)
-                else:  # evotype == "densitymx"
-                    # probability, with scaling applied (may generate overflow, but OK)
-                    ps = _np.real(_np.dot(Es, _np.dot(G, rho)) * scale)
-                _np.seterr(**old_err)
-
-            else:  # no scaling -- faster but susceptible to overflow
-                G = self.model.sim.product(circuit_ops, False)
-                if self.model.evotype == "statevec":
-                    ps = _np.real(_np.abs(_np.dot(Es, _np.dot(G, rho)))**2)
-                else:  # evotype == "densitymx"
-                    ps = _np.real(_np.dot(Es, _np.dot(G, rho)))
-            array_to_fill[indices] = ps.flat
+            product = self.product(circuit_ops)
+            if self.model.evotype.name in ('statevec', 'statevec_slow'):
+                ket = self.model.circuit_layer_operator(rholabel, 'prep').to_dense('Hilbert')
+                state = self.model.evotype.create_pure_state_rep(product @ ket, self.model.basis, self.model.state_space)
+                effects = (self.model.circuit_layer_operator(label, 'povm') for label in spc.full_effect_labels)
+                array_to_fill[indices] = [effect._rep.probability(state) for effect in effects]
+            else:
+                rho, Es = self._rho_es_from_spam_tuples(rholabel, spc.full_effect_labels)
+                array_to_fill[indices] = _np.real(_np.dot(Es, product @ rho)).flat
 
 
 class MatrixForwardSimulator(_DistributableForwardSimulator, SimpleMatrixForwardSimulator):

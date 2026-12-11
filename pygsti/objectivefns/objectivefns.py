@@ -25,7 +25,9 @@ from pygsti.layouts.distlayout import DistributableCOPALayout as _DistributableC
 from pygsti.layouts.matrixlayout import MatrixCOPALayout as _MatrixCOPALayout
 from pygsti.tools import slicetools as _slct, mpitools as _mpit, sharedmemtools as _smt
 from pygsti.tools.metaprogramming import set_docstring
+from pygsti.circuits.circuit import Circuit as _Circuit
 from pygsti.circuits.circuitlist import CircuitList as _CircuitList
+from pygsti.data.dataset import DataSet as _DataSet
 from pygsti.baseobjs.resourceallocation import ResourceAllocation as _ResourceAllocation
 from pygsti.baseobjs.nicelyserializable import NicelySerializable as _NicelySerializable
 from pygsti.baseobjs.verbosityprinter import VerbosityPrinter as _VerbosityPrinter
@@ -921,6 +923,34 @@ class ModelDatasetCircuitsStore(object):
     that holds the values of an objective function at a certain parameter-space
     point.
     """
+    model: _Model
+    dataset: _DataSet
+    resource_alloc: _ResourceAllocation
+    layout: _COPALayout
+    circuits: _CircuitList
+    global_circuits: _CircuitList
+    ds_circuits: Sequence[_Circuit]
+    array_types: Sequence[str]
+    outcome_count_by_circuit_cache: Optional[dict[_Circuit, int]]
+    split_circuit_cache: Optional[dict]
+    split_circuits: Optional[list[tuple]]
+    counts: Optional[_np.ndarray]
+    total_counts: Optional[_np.ndarray]
+    freqs: Optional[_np.ndarray]
+    firsts: Union[list[int], _np.ndarray, None]
+    indicesOfCircuitsWithOmittedData: Union[list[int], _np.ndarray, None]
+    dprobs_omitted_rowsum: Optional[_np.ndarray]
+    time_dependent: bool
+    global_nelements: int
+    global_nparams: Optional[int]
+    global_nparams2: Optional[int]
+    host_nelements: int
+    host_nparams: Optional[int]
+    host_nparams2: Optional[int]
+    nelements: int
+    nparams: int
+    nparams2: int
+
     def __init__(self, model, dataset, circuits=None, resource_alloc=None, array_types=(),
                  precomp_layout=None, verbosity=0, outcome_count_by_circuit=None):
         self.dataset = dataset
@@ -1016,11 +1046,12 @@ class ModelDatasetCircuitsStore(object):
         """Return outcome counts for `self.circuits` at `indices`, reusing completed circuits when available."""
         if not indices:
             return []
+        if type(self.model).compute_num_outcomes is not _Model.compute_num_outcomes:
+            return [self.model.compute_num_outcomes(self.circuits[i]) for i in indices]
         source = self.layout.complete_circuits
         if source is None:
             source = self.circuits
-        outcomes = self.model.bulk_circuit_outcomes([source[i] for i in indices])
-        return [len(o) for o in outcomes]
+        return [len(o) for o in self.model.bulk_circuit_outcomes([source[i] for i in indices])]
 
     def add_omitted_freqs(self, printer=None, force=False):
         """

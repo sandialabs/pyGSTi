@@ -116,7 +116,9 @@ class LayerRules(_NicelySerializable):
         if povm_name is not None and povm_name in povms:
             sslbls = layerlbl.sslbls if isinstance(layerlbl, _Label) else None
             resolved_povm = _povm.povm_on_targets(povms[povm_name], model.state_space, sslbls)
-            simplified = resolved_povm.simplify_effects(_Label(povm_name, sslbls))
+            prefix = _Label(povm_name, sslbls, time=getattr(layerlbl, 'time', None),
+                            args=getattr(layerlbl, 'args', ()) or None)
+            simplified = resolved_povm.simplify_effects(prefix)
             if layerlbl not in simplified:
                 raise KeyError("Could not build povm/effect for %s!" % str(layerlbl))
             if use_cache:

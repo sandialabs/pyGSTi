@@ -20,7 +20,6 @@ import collections as _collections
 from pygsti.modelmembers.povms.povm import POVM as _POVM
 from pygsti.modelmembers.torchable import Torchable as _Torchable
 from pygsti.baseobjs.statespace import StateSpace as _StateSpace
-from pygsti.baseobjs.label import Label as _Label
 from pygsti.tools._static_tls import import_torch as _import_torch
 
 
@@ -122,6 +121,12 @@ class MarginalizedPOVM(_POVM, _Torchable):
         are kept, in the desired output bitstring order.
     """
 
+    povm_to_marginalize: _POVM
+    sslbls_to_marginalize: tuple
+    sslbls_after_marginalizing: tuple
+    indices_to_keep: tuple[int, ...]
+    _elements_to_sum: dict[str, tuple[str, ...]]
+
     def __init__(self, povm_to_marginalize, all_sslbls, sslbls_after_marginalizing):
         """
         Create a MarginalizedPOVM.
@@ -181,11 +186,11 @@ class MarginalizedPOVM(_POVM, _Torchable):
             if len(udims) == len(self.sslbls_to_marginalize):
                 for pos, (lbl, udim) in enumerate(zip(self.sslbls_to_marginalize, udims)):
                     chars = {k[pos] for k in parent_keys}
-                    if len(chars) != udim:
+                    if len(chars) > udim:
                         raise ValueError(
                             f"Cannot marginalize or permute POVM with effect labels {parent_keys!r}: "
                             f"position {pos} (state-space label {lbl!r}, dimension {udim}) has "
-                            f"{len(chars)} distinct character(s) {sorted(chars)!r}, expected {udim}. "
+                            f"{len(chars)} distinct character(s) {sorted(chars)!r}, expected at most {udim}. "
                             f"Use model-order line labels {self.sslbls_to_marginalize!r} or an explicit "
                             f"model-order POVM for POVMs with non-bitstring effect labels."
                         )
@@ -378,14 +383,9 @@ class MarginalizedPOVM(_POVM, _Torchable):
         -------
         OrderedDict of POVMEffects
         """
-        if isinstance(prefix, _Label):  # Deal with case when prefix isn't just a string
-            simplified = _collections.OrderedDict(
-                [(_Label(prefix.name + '_' + k, prefix.sslbls), self[k]) for k in self.keys()])
-        else:
-            if prefix: prefix += "_"
-            simplified = _collections.OrderedDict(
-                [(prefix + k, self[k]) for k in self.keys()])
-        return simplified
+        if prefix:
+            prefix = prefix + "_"
+        return _collections.OrderedDict((prefix + k, self[k]) for k in self.keys())
 
     def stateless_data(self, real_dtype: _torch.dtype, device: _torch.Device) -> Tuple[Any, ...]:
         _torch = _import_torch()
