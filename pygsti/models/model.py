@@ -55,6 +55,14 @@ class _POVMResolver:
     :class:`BitstringConventionWarning` can be emitted at the end of the call.
     """
 
+    model: OpModel
+    povm_lbl_to_append: Optional[Union[_Label, str]]
+    strict: bool
+    _primitive_povm_labels: set[_Label]
+    _has_povms: bool
+    _cache: dict[tuple[Optional[_Label], Optional[tuple]], tuple[Optional[_Label], bool]]
+    _warned: list[tuple[_Circuit, _Label]]
+
     def __init__(
         self,
         model: OpModel,
@@ -64,10 +72,10 @@ class _POVMResolver:
         self.model = model
         self.povm_lbl_to_append = povm_lbl_to_append
         self.strict = strict
-        self._primitive_povm_labels: set[_Label] = set(model.primitive_povm_labels)
-        self._has_povms: bool = model._has_primitive_povms()
-        self._cache: dict[tuple[Optional[_Label], Optional[tuple]], tuple[Optional[_Label], bool]] = {}
-        self._warned: list[tuple[_Circuit, _Label]] = []
+        self._primitive_povm_labels = set(model.primitive_povm_labels)
+        self._has_povms = model._has_primitive_povms()
+        self._cache = {}
+        self._warned = []
 
     def _resolve_uncached(self, ckt: _Circuit, written: bool) -> tuple[Optional[_Label], bool]:
         if written:
