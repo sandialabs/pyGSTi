@@ -834,10 +834,18 @@ class LineLabelsPOVMInferenceTester(BaseCase):
         self.assertEqual(povm_lbls, [Label('Mdefault', (1, 0))] * 3)
 
     def test_base_model_batch_complete_and_outcomes_api(self):
-        from pygsti.models.oplessmodel import SuccessFailModel
+        from pygsti.models.model import Model
+        from pygsti.models.oplessmodel import OplessModel, SuccessFailModel
+
+        c0 = Circuit([], line_labels=('Q0',))
+        for abstract_mdl in (Model(('Q0',)), OplessModel(('Q0',))):
+            with self.assertRaises(NotImplementedError):
+                abstract_mdl.circuit_outcomes(c0)
+            with self.assertRaises(NotImplementedError):
+                abstract_mdl.bulk_circuit_outcomes([c0])
 
         mdl = SuccessFailModel(('Q0',), use_cache=False)
-        circuits = [Circuit([], line_labels=('Q0',)), Circuit([('Gx', 'Q0')], line_labels=('Q0',))]
+        circuits = [c0, Circuit([('Gx', 'Q0')], line_labels=('Q0',))]
         self.assertEqual(mdl.complete_circuits(circuits), circuits)
         self.assertEqual(
             mdl.bulk_circuit_outcomes(circuits, completed_circuits=circuits),

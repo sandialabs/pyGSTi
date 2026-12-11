@@ -61,21 +61,6 @@ class OplessModel(_Model):
         self._param_bounds = val
         self.dirty = True
 
-    def circuit_outcomes(self, circuit):  # needed for sparse data detection
-        """
-        Get all the possible outcome labels produced by simulating this circuit.
-
-        Parameters
-        ----------
-        circuit : Circuit
-            Circuit to get outcomes of.
-
-        Returns
-        -------
-        tuple
-        """
-        raise NotImplementedError("Derived classes should implement this!")
-
     def probabilities(self, circuit, outcomes=None, time=None):
         """
         Construct a dictionary containing the outcome probabilities of `circuit`.

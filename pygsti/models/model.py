@@ -433,7 +433,7 @@ class Model(_NicelySerializable):
         -------
         tuple
         """
-        return ()  # default = no outcomes
+        raise NotImplementedError("Derived classes should implement this!")
 
     def bulk_circuit_outcomes(
         self,
