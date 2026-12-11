@@ -848,6 +848,6 @@ class LineLabelsPOVMInferenceTester(BaseCase):
         circuits = [c0, Circuit([('Gx', 'Q0')], line_labels=('Q0',))]
         self.assertEqual(mdl.complete_circuits(circuits), circuits)
         self.assertEqual(
-            mdl.bulk_circuit_outcomes(circuits, completed_circuits=circuits),
+            mdl.bulk_circuit_outcomes(circuits),
             [mdl.circuit_outcomes(c) for c in circuits],
         )

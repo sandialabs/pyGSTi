@@ -1013,20 +1013,13 @@ class ModelDatasetCircuitsStore(object):
                                                aggregate_times=not self.time_dependent)
 
     def _num_outcomes(self, indices: Sequence[int]) -> list[int]:
-        """Return outcome counts for `self.circuits` at `indices`, reusing pre-split or completed circuits."""
+        """Return outcome counts for `self.circuits` at `indices`, reusing completed circuits when available."""
         if not indices:
             return []
-        circuits = [self.circuits[i] for i in indices]
-        if self.split_circuits is not None:
-            outcomes = self.model.bulk_circuit_outcomes(
-                circuits, split_circuits=[self.split_circuits[i] for i in indices]
-            )
-        elif (comp := self.layout.complete_circuits) is not None:
-            outcomes = self.model.bulk_circuit_outcomes(
-                circuits, completed_circuits=[comp[i] for i in indices]
-            )
-        else:
-            outcomes = self.model.bulk_circuit_outcomes(circuits)
+        source = self.layout.complete_circuits
+        if source is None:
+            source = self.circuits
+        outcomes = self.model.bulk_circuit_outcomes([source[i] for i in indices])
         return [len(o) for o in outcomes]
 
     def add_omitted_freqs(self, printer=None, force=False):

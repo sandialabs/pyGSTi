@@ -189,7 +189,7 @@ class CircuitOutcomeProbabilityArrayLayout(_NicelySerializable):
             present_outcomes = {i: dataset[ds_c].outcomes for i, ds_c in enumerate(ds_circuits)}
         else:
             present_outcomes = dict(enumerate(
-                model.bulk_circuit_outcomes(unique_circuits, completed_circuits=unique_complete_circuits)
+                model.bulk_circuit_outcomes(unique_complete_circuits)
             ))
 
         # Step3: create a dictionary of element indices by concatenating the present outcomes of all

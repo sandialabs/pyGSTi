@@ -443,29 +443,14 @@ class Model(_NicelySerializable):
         """
         raise NotImplementedError("Derived classes should implement this!")
 
-    def bulk_circuit_outcomes(
-        self,
-        circuits: Sequence[_Circuit],
-        split_circuits: Optional[Sequence[tuple]] = None,
-        completed_circuits: Optional[Sequence[_Circuit]] = None,
-    ) -> list[tuple]:
+    def bulk_circuit_outcomes(self, circuits: Sequence[_Circuit]) -> list[tuple]:
         """
         Get all possible outcome labels for each circuit in `circuits`.
-
-        Derived classes may accept pre-computed `split_circuits` or `completed_circuits`
-        hints to avoid redundant circuit processing; the base implementation delegates to
-        :meth:`circuit_outcomes`.
 
         Parameters
         ----------
         circuits : Sequence[Circuit]
             Circuits to get outcomes of.
-
-        split_circuits : Sequence[tuple], optional
-            Optional pre-split circuits hint (ignored by the base implementation).
-
-        completed_circuits : Sequence[Circuit], optional
-            Optional pre-completed circuits hint (ignored by the base implementation).
 
         Returns
         -------
@@ -2060,7 +2045,7 @@ class OpModel(Model):
             keep_written_povm = written_povm and povm_lbl == ckt[-1]
             suffix = () if keep_written_povm else (povm_lbl,)
             base_ckt = ckt[:-1] if (written_povm and not keep_written_povm) else ckt
-            comp_circuits.append(base_ckt.sandwich(prefix, suffix))
+            comp_circuits.append(base_ckt if (not prefix and not suffix) else base_ckt.sandwich(prefix, suffix))
 
             if return_split:
                 start = int(has_prep)
