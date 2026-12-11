@@ -10,9 +10,12 @@ A object representing the indexing into a (flat) array of circuit outcome probab
 # http://www.apache.org/licenses/LICENSE-2.0 or in the LICENSE file in the root pyGSTi directory.
 #***************************************************************************************************
 
+from __future__ import annotations
+
 import collections as _collections
 import copy as _copy
 import itertools as _it
+from typing import Callable, Iterator, Mapping, Optional, Sequence, TypeVar, Union
 
 import numpy as _np
 
@@ -22,6 +25,29 @@ from pygsti.baseobjs.resourceallocation import ResourceAllocation as _ResourceAl
 from pygsti.baseobjs.nicelyserializable import NicelySerializable as _NicelySerializable
 from pygsti.tools import listtools as _lt
 from pygsti.tools import slicetools as _slct
+
+_K = TypeVar('_K')
+_V = TypeVar('_V')
+
+
+def _fill_from_cache(
+    keys: Sequence[_K],
+    cache: Optional[Mapping[_K, _V]],
+    compute_missing: Callable[[list[int]], Sequence[_V]],
+) -> list[_V]:
+    """Return values for `keys` using `cache` hits and one batched `compute_missing` call for misses."""
+    values: list[Optional[_V]] = [None] * len(keys)
+    missing_indices: list[int] = []
+    for idx, key in enumerate(keys):
+        hit = cache.get(key) if cache is not None else None
+        if hit is not None:
+            values[idx] = hit
+        else:
+            missing_indices.append(idx)
+    if missing_indices:
+        for idx, val in zip(missing_indices, compute_missing(missing_indices)):
+            values[idx] = val
+    return values  # type: ignore[return-value]
 
 
 class CircuitOutcomeProbabilityArrayLayout(_NicelySerializable):
@@ -145,15 +171,11 @@ class CircuitOutcomeProbabilityArrayLayout(_NicelySerializable):
         -------
         CircuitOutcomeProbabilityArrayLayout
         """
-        from pygsti.models.model import OpModel as _OpModel
         circuits = circuits if isinstance(circuits, _CircuitList) else _CircuitList(circuits)
         unique_circuits, to_unique = cls._compute_unique_circuits(circuits)
-        if model is None:
-            unique_complete_circuits = unique_circuits[:]
-        elif isinstance(model, _OpModel):
-            unique_complete_circuits = model.complete_circuits(unique_circuits)
-        else:
-            unique_complete_circuits = [model.complete_circuit(c) for c in unique_circuits]
+        unique_complete_circuits = (
+            unique_circuits[:] if model is None else model.complete_circuits(unique_circuits)
+        )
         ds_circuits = _lt.apply_aliases_to_circuits(unique_circuits, circuits.op_label_aliases)
 
         # Create a dict of the "present outcomes" of each circuit, defined as those outcomes
@@ -165,12 +187,10 @@ class CircuitOutcomeProbabilityArrayLayout(_NicelySerializable):
         # given in the dataset or by the op container.
         if dataset is not None:
             present_outcomes = {i: dataset[ds_c].outcomes for i, ds_c in enumerate(ds_circuits)}
-        elif isinstance(model, _OpModel):
-            present_outcomes = {i: outcomes for i, outcomes in enumerate(
-                model.bulk_circuit_outcomes(unique_circuits, completed_circuits=unique_complete_circuits)
-            )}
         else:
-            present_outcomes = {i: model.circuit_outcomes(c) for i, c in enumerate(unique_circuits)}
+            present_outcomes = dict(enumerate(
+                model.bulk_circuit_outcomes(unique_circuits, completed_circuits=unique_complete_circuits)
+            ))
 
         # Step3: create a dictionary of element indices by concatenating the present outcomes of all
         #  the circuits in order.
@@ -775,7 +795,17 @@ class CircuitOutcomeProbabilityArrayLayout(_NicelySerializable):
         for circuit, i in self._unique_circuit_index.items():
             yield self._element_indices[i], circuit, self._outcomes[i]
 
-    def iter_unique_complete_circuits(self):
+    @property
+    def complete_circuits(self) -> Optional[list[_Circuit]]:
+        """
+        Completed circuits parallel to :attr:`circuits`, or `None` if unavailable (e.g. after deserialization).
+        """
+        ucc = self._unique_complete_circuits
+        if ucc is None:
+            return None
+        return [ucc[self._to_unique[i]] for i in range(len(self.circuits))]
+
+    def iter_unique_complete_circuits(self) -> Iterator[tuple[Union[slice, _np.ndarray], _Circuit, tuple]]:
         """
         Iterate over `(element_indices, complete_circuit, outcomes)` for each unique circuit.
 

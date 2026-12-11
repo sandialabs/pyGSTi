@@ -49,6 +49,8 @@ class AbstractForwardSimTester(BaseCase):
         mock_model = mock.MagicMock()
         mock_model.evotype.return_value = "densitymx"
         mock_model.circuit_outcomes.return_value = ('NA',)
+        mock_model.complete_circuits.side_effect = lambda cs: list(cs)
+        mock_model.bulk_circuit_outcomes.side_effect = lambda cs, **kw: [('NA',)] * len(cs)
         mock_model.num_params = 0
         self.fwdsim = ForwardSimulator(mock_model)
         self.circuit = Circuit("GxGx")

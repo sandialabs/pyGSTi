@@ -14,6 +14,7 @@ import collections as _collections
 import importlib as _importlib
 import numpy as _np
 
+from pygsti.layouts.copalayout import _fill_from_cache
 from pygsti.layouts.distlayout import DistributableCOPALayout as _DistributableCOPALayout
 from pygsti.layouts.distlayout import _DistributableAtom
 from pygsti.layouts.prefixtable import PrefixTable as _PrefixTable, PrefixTableJacobian as _PrefixTableJacobian
@@ -262,35 +263,18 @@ class MapCOPALayout(_DistributableCOPALayout):
             unique_complete_circuits = model.complete_circuits(unique_circuits)
             split_circuits = model.split_circuits(unique_complete_circuits, split_prep=False)
         else:
-            unique_complete_circuits = [None] * len(unique_circuits)
-            missing_comp_indices = []
-            missing_comp_circuits = []
-            for idx, c in enumerate(unique_circuits):
-                comp_ckt = self.completed_circuit_cache.get(c, None)
-                if comp_ckt is not None:
-                    unique_complete_circuits[idx] = comp_ckt
-                else:
-                    missing_comp_indices.append(idx)
-                    missing_comp_circuits.append(c)
-            if missing_comp_circuits:
-                for idx, comp_ckt in zip(missing_comp_indices, model.complete_circuits(missing_comp_circuits)):
-                    unique_complete_circuits[idx] = comp_ckt
-
-            split_circuits = [None] * len(unique_circuits)
-            missing_split_indices = []
-            missing_split_circuits = []
-            for idx, (c, c_complete) in enumerate(zip(unique_circuits, unique_complete_circuits)):
-                split_ckt = self.split_circuit_cache.get(c, None) if self.split_circuit_cache is not None else None
-                if split_ckt is not None:
-                    split_circuits[idx] = split_ckt
-                else:
-                    missing_split_indices.append(idx)
-                    missing_split_circuits.append(c_complete)
-            if missing_split_circuits:
-                for idx, split_ckt in zip(
-                    missing_split_indices, model.split_circuits(missing_split_circuits, split_prep=False)
-                ):
-                    split_circuits[idx] = split_ckt
+            unique_complete_circuits = _fill_from_cache(
+                unique_circuits,
+                self.completed_circuit_cache,
+                lambda missing: model.complete_circuits([unique_circuits[i] for i in missing]),
+            )
+            split_circuits = _fill_from_cache(
+                unique_circuits,
+                self.split_circuit_cache,
+                lambda missing: model.split_circuits(
+                    [unique_complete_circuits[i] for i in missing], split_prep=False
+                ),
+            )
 
         #construct a map for the parameter dependence for each of the unique_complete_circuits.
         #returns a dictionary who's keys are the unique completed circuits, and whose

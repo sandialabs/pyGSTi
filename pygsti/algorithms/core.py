@@ -11,11 +11,13 @@ Core GST algorithms
 #***************************************************************************************************
 
 
+from __future__ import annotations
+
 import collections as _collections
 import time as _time
 import copy as _copy
 import warnings as _warnings
-from typing import Union
+from typing import Optional, Sequence, TYPE_CHECKING, Union
 
 import numpy as _np
 import scipy.optimize as _spo
@@ -38,6 +40,9 @@ from pygsti.baseobjs.resourceallocation import ResourceAllocation as _ResourceAl
 from pygsti.optimize.simplerlm import Optimizer as _Optimizer, SimplerLMOptimizer as _SimplerLMOptimizer
 from pygsti.optimize.customlm import CustomLMOptimizer as _CustomLMOptimizer
 from pygsti import forwardsims as _fwdsims
+
+if TYPE_CHECKING:
+    from pygsti.models.model import OpModel as _OpModel
 
 _dummy_profiler = _DummyProfiler()
 
@@ -267,7 +272,7 @@ def run_lgst(dataset, prep_fiducials, effect_fiducials, target_model, op_labels=
             # that all effect labels are present (only ones with non-zero counts are)
             # so return 0 for the fraction in that case.
             rhoVec[eoff:eoff + povmLen, 0] = [dsRow_fractions.get((ol,), 0)
-                                              for ol in target_model._effect_labels_for_povm(povmLbl)]
+                                              for ol in _povm_effect_labels(target_model, povmLbl)]
             eoff += povmLen
         rhoVec_p = _np.dot(Pjt, _np.dot(Ud, rhoVec))  # truncate rhoVec => rhoVec', shape (trunc, 1)
         rhoVec_p = _np.dot(invABMat_p, rhoVec_p)
@@ -382,11 +387,19 @@ def run_lgst(dataset, prep_fiducials, effect_fiducials, target_model, op_labels=
     return lgstModel
 
 
-def _with_explicit_povm(model, ckt, povm_lbl):
-    if len(ckt) > 0 and model._is_primitive_povm_layer_lbl(ckt[-1]):
-        if ckt[-1] == povm_lbl:
-            return ckt
-        return ckt[:-1].sandwich((), (povm_lbl,))
+def _povm_effect_labels(model: _OpModel, povm_lbl: _Label) -> tuple[str, ...]:
+    """Return the ordered effect labels for `povm_lbl` (including targeted POVM labels)."""
+    return tuple(model.circuit_layer_operator(povm_lbl, 'povm').keys())
+
+
+def _with_explicit_povm(model: _OpModel, ckt: _circuits.Circuit, povm_lbl: _Label) -> _circuits.Circuit:
+    """Return `ckt` with `povm_lbl` as its explicit trailing POVM layer."""
+    if len(ckt) > 0:
+        prim_povms = model.primitive_povm_labels
+        if ckt[-1] in prim_povms or any(ckt[-1].name == p.name for p in prim_povms):
+            if ckt[-1] == povm_lbl:
+                return ckt
+            return ckt[:-1].sandwich((), (povm_lbl,))
     return ckt.sandwich((), (povm_lbl,))
 
 
@@ -394,13 +407,20 @@ def _lgst_matrix_dims(model, prep_fiducials, effect_fiducials):
     assert(model is not None), "LGST matrix construction requires a non-None Model!"
     nRhoSpecs = len(prep_fiducials)  # no instruments allowed in prep_fiducials
     povmLbls = [t[2] for t in model.split_circuits(effect_fiducials, ('povm',), split_prep=False)]
-    povmLens = [len(model._effect_labels_for_povm(povm_label)) for povm_label in povmLbls]
+    povmLens = [len(_povm_effect_labels(model, povm_label)) for povm_label in povmLbls]
     nESpecs = sum(povmLens)
     return nRhoSpecs, nESpecs, povmLbls, povmLens
 
 
-def _construct_ab(prep_fiducials, effect_fiducials, model, dataset, op_label_aliases=None,
-                  povmLbls=None, povmLens=None):
+def _construct_ab(
+    prep_fiducials,
+    effect_fiducials,
+    model,
+    dataset,
+    op_label_aliases=None,
+    povmLbls: Optional[Sequence[_Label]] = None,
+    povmLens: Optional[Sequence[int]] = None,
+):
     if not prep_fiducials or not effect_fiducials:
         _warnings.warn('Either prep_fiducials or effect_fiducials is empty. May return unexpected array.')
 
@@ -432,8 +452,16 @@ def _construct_ab(prep_fiducials, effect_fiducials, model, dataset, op_label_ali
     return AB
 
 
-def _construct_x_matrix(prep_fiducials, effect_fiducials, model, op_label_tuple, dataset, op_label_aliases=None,
-                        povmLbls=None, povmLens=None):
+def _construct_x_matrix(
+    prep_fiducials,
+    effect_fiducials,
+    model,
+    op_label_tuple,
+    dataset,
+    op_label_aliases=None,
+    povmLbls: Optional[Sequence[_Label]] = None,
+    povmLens: Optional[Sequence[int]] = None,
+):
     if povmLbls is None or povmLens is None:
         nRhoSpecs, nESpecs, povmLbls, povmLens = _lgst_matrix_dims(
             model, prep_fiducials, effect_fiducials)
@@ -467,7 +495,12 @@ def _construct_x_matrix(prep_fiducials, effect_fiducials, model, op_label_tuple,
     return X
 
 
-def _construct_a(effect_fiducials, model, povmLbls=None, povmLens=None):
+def _construct_a(
+    effect_fiducials,
+    model,
+    povmLbls: Optional[Sequence[_Label]] = None,
+    povmLens: Optional[Sequence[int]] = None,
+):
     if povmLbls is None or povmLens is None:
         _, n, povmLbls, povmLens = _lgst_matrix_dims(
             model, [], effect_fiducials)
@@ -494,7 +527,7 @@ def _construct_a(effect_fiducials, model, povmLbls=None, povmLens=None):
             probs = model.probabilities(
                 _circuits.Circuit(('rho_lgst_tmp',), line_labels=estr_with_povm.line_labels) + estr_with_povm
             )
-            A[eoff:eoff + povmLen, i] = [probs[(ol,)] for ol in model._effect_labels_for_povm(povmLbl)]
+            A[eoff:eoff + povmLen, i] = [probs[(ol,)] for ol in _povm_effect_labels(model, povmLbl)]
             del model.preps['rho_lgst_tmp']
             basis_st[i] = 0.0
 
@@ -552,7 +585,7 @@ def _construct_target_ab(prep_fiducials, effect_fiducials, target_model):
             opLabelString = rhostr + estr  # LEXICOGRAPHICAL VS MATRIX ORDER
             probs = target_model.probabilities(opLabelString)
             AB[eoff:eoff + povmLen, j] = \
-                [probs[(ol,)] for ol in target_model._effect_labels_for_povm(povmLbl)]
+                [probs[(ol,)] for ol in _povm_effect_labels(target_model, povmLbl)]
             # outcomes (keys of probs) should just be povm effect labels
             # since no instruments are allowed in fiducial strings.
         eoff += povmLen

@@ -14,7 +14,7 @@ import itertools as _itertools
 import sys as _sys
 import time as _time
 import pathlib as _pathlib
-from typing import Callable, Literal, Union, Tuple, Hashable, Optional
+from typing import Callable, Literal, Sequence, Union, Tuple, Hashable, Optional
 import warnings as _warnings
 
 import numpy as _np
@@ -30,7 +30,7 @@ from pygsti.baseobjs.resourceallocation import ResourceAllocation as _ResourceAl
 from pygsti.baseobjs.nicelyserializable import NicelySerializable as _NicelySerializable
 from pygsti.baseobjs.verbosityprinter import VerbosityPrinter as _VerbosityPrinter
 from pygsti.baseobjs import _compatibility as _compat
-from pygsti.models.model import OpModel as _OpModel, Model as _Model
+from pygsti.models.model import Model as _Model
 
 
 
@@ -1012,6 +1012,23 @@ class ModelDatasetCircuitsStore(object):
         return self.dataset.degrees_of_freedom(self.ds_circuits,
                                                aggregate_times=not self.time_dependent)
 
+    def _num_outcomes(self, indices: Sequence[int]) -> list[int]:
+        """Return outcome counts for `self.circuits` at `indices`, reusing pre-split or completed circuits."""
+        if not indices:
+            return []
+        circuits = [self.circuits[i] for i in indices]
+        if self.split_circuits is not None:
+            outcomes = self.model.bulk_circuit_outcomes(
+                circuits, split_circuits=[self.split_circuits[i] for i in indices]
+            )
+        elif (comp := self.layout.complete_circuits) is not None:
+            outcomes = self.model.bulk_circuit_outcomes(
+                circuits, completed_circuits=[comp[i] for i in indices]
+            )
+        else:
+            outcomes = self.model.bulk_circuit_outcomes(circuits)
+        return [len(o) for o in outcomes]
+
     def add_omitted_freqs(self, printer=None, force=False):
         """
         Detect omitted frequencies (assumed to be 0) so we can compute objective fn correctly
@@ -1021,55 +1038,14 @@ class ModelDatasetCircuitsStore(object):
             self.firsts = [] 
             self.indicesOfCircuitsWithOmittedData = []
 
-            if self.outcome_count_by_circuit_cache is None:
-                #bulk compute the number of outcomes.
-                if isinstance(self.model, _OpModel):
-                    if self.split_circuits is not None:
-                        bulk_outcomes_list = self.model.bulk_circuit_outcomes(
-                            self.circuits, split_circuits=self.split_circuits
-                        )
-                    elif getattr(self.layout, '_unique_complete_circuits', None) is not None:
-                        completed_circuits = [
-                            self.layout._unique_complete_circuits[self.layout._to_unique[i]]
-                            for i in range(len(self.circuits))
-                        ]
-                        bulk_outcomes_list = self.model.bulk_circuit_outcomes(
-                            self.circuits, completed_circuits=completed_circuits
-                        )
-                    else:
-                        bulk_outcomes_list = self.model.bulk_circuit_outcomes(self.circuits)
-                    num_outcomes_list = [len(outcome_tup) for outcome_tup in bulk_outcomes_list]
-                else:
-                    num_outcomes_list = [self.model.compute_num_outcomes(c) for c in self.circuits]
+            cache = self.outcome_count_by_circuit_cache
+            if cache is None:
+                num_outcomes_list = self._num_outcomes(range(len(self.circuits)))
             else:
-                num_outcomes_list = [None] * len(self.circuits)
-                missing_indices = []
-                missing_circuits = []
-                for idx, ckt in enumerate(self.circuits):
-                    num_outcomes = self.outcome_count_by_circuit_cache.get(ckt, None)
-                    if num_outcomes is not None:
-                        num_outcomes_list[idx] = num_outcomes
-                    else:
-                        missing_indices.append(idx)
-                        missing_circuits.append(ckt)
-                if missing_circuits:
-                    if isinstance(self.model, _OpModel):
-                        if getattr(self.layout, '_unique_complete_circuits', None) is not None:
-                            missing_comp = [
-                                self.layout._unique_complete_circuits[self.layout._to_unique[idx]]
-                                for idx in missing_indices
-                            ]
-                            missing_outcomes = self.model.bulk_circuit_outcomes(
-                                missing_circuits, completed_circuits=missing_comp
-                            )
-                        else:
-                            missing_outcomes = self.model.bulk_circuit_outcomes(missing_circuits)
-                        missing_counts = [len(o) for o in missing_outcomes]
-                    else:
-                        missing_counts = [self.model.compute_num_outcomes(c) for c in missing_circuits]
-                    for idx, ckt, num_outcomes in zip(missing_indices, missing_circuits, missing_counts):
-                        self.outcome_count_by_circuit_cache[ckt] = num_outcomes
-                        num_outcomes_list[idx] = num_outcomes
+                missing = [i for i, c in enumerate(self.circuits) if c not in cache]
+                for i, n in zip(missing, self._num_outcomes(missing)):
+                    cache[self.circuits[i]] = n
+                num_outcomes_list = [cache[c] for c in self.circuits]
 
             for i in range(len(self.circuits)):
                 indices = self.layout.indices_for_index(i)

@@ -14,6 +14,7 @@ import collections as _collections
 
 import numpy as _np
 
+from pygsti.layouts.copalayout import _fill_from_cache
 from pygsti.layouts.distlayout import DistributableCOPALayout as _DistributableCOPALayout
 from pygsti.layouts.distlayout import _DistributableAtom
 from pygsti.layouts.evaltree import EvalTree as _EvalTree
@@ -316,19 +317,11 @@ class MatrixCOPALayout(_DistributableCOPALayout):
         if self.completed_circuit_cache is None:
             unique_complete_circuits, split_unique_circuits = model.complete_circuits(unique_circuits, return_split=True)
         else:
-            unique_complete_circuits = [None] * len(unique_circuits)
-            missing_comp_indices = []
-            missing_comp_circuits = []
-            for idx, c in enumerate(unique_circuits):
-                comp_ckt = self.completed_circuit_cache.get(c, None)
-                if comp_ckt is not None:
-                    unique_complete_circuits[idx] = comp_ckt
-                else:
-                    missing_comp_indices.append(idx)
-                    missing_comp_circuits.append(c)
-            if missing_comp_circuits:
-                for idx, comp_ckt in zip(missing_comp_indices, model.complete_circuits(missing_comp_circuits)):
-                    unique_complete_circuits[idx] = comp_ckt
+            unique_complete_circuits = _fill_from_cache(
+                unique_circuits,
+                self.completed_circuit_cache,
+                lambda missing: model.complete_circuits([unique_circuits[i] for i in missing]),
+            )
         #Note: "unique" means a unique circuit *before* circuit-completion, so there could be duplicate
         # "unique circuits" after completion, e.g. "rho0Gx" and "Gx" could both complete to "rho0GxMdefault_0".
 

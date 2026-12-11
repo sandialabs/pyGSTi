@@ -15,8 +15,7 @@ from __future__ import annotations
 import bisect as _bisect
 import copy as _copy
 import itertools as _itertools
-import os as _os
-import sys as _sys
+from typing import Optional, Sequence, Union
 import uuid as _uuid
 import warnings as _warnings
 import collections as _collections
@@ -41,23 +40,80 @@ from pygsti.tools.exceptions import (
     StolenResourceWarning as _StolenResourceWarning,
     BitstringConventionWarning as _BitstringConventionWarning,
 )
+from pygsti.tools.legacytools import warn_external as _warn_external
 from pygsti.circuits import Circuit as _Circuit, SeparatePOVMCircuit as _SeparatePOVMCircuit
 
 MEMLIMIT_FOR_NONGAUGE_PARAMS = None
-_PYGSTI_PKG_REALDIR = _os.path.dirname(_os.path.dirname(_os.path.realpath(__file__))) + _os.sep
 
 
-def _external_stacklevel(default=3):
-    """Return the warnings stacklevel for the first caller frame outside the ``pygsti`` package."""
-    frame = _sys._getframe(1)
-    level = 1
-    while frame is not None:
-        raw_filename = frame.f_code.co_filename
-        if raw_filename.startswith('<') or not _os.path.realpath(raw_filename).startswith(_PYGSTI_PKG_REALDIR):
-            return level
-        frame = frame.f_back
-        level += 1
-    return default
+class _POVMResolver:
+    """
+    Per-call POVM resolver for :meth:`OpModel.split_circuits` and :meth:`OpModel.complete_circuits`.
+
+    Memoizes POVM resolution on ``(written_povm_or_None, line_labels)`` across a batch of circuits
+    and collects circuits whose targets were inferred in non-model order so one aggregated
+    :class:`BitstringConventionWarning` can be emitted at the end of the call.
+    """
+
+    def __init__(
+        self,
+        model: OpModel,
+        povm_lbl_to_append: Optional[Union[_Label, str]] = None,
+        strict: bool = True,
+    ) -> None:
+        self.model = model
+        self.povm_lbl_to_append = povm_lbl_to_append
+        self.strict = strict
+        self._primitive_povm_labels: set[_Label] = set(model.primitive_povm_labels)
+        self._has_povms: bool = model._has_primitive_povms()
+        self._cache: dict[tuple[Optional[_Label], Optional[tuple]], tuple[Optional[_Label], bool]] = {}
+        self._warned: list[tuple[_Circuit, _Label]] = []
+
+    def _resolve_uncached(self, ckt: _Circuit, written: bool) -> tuple[Optional[_Label], bool]:
+        if written:
+            return self.model._resolve_written_povm_lbl(
+                ckt[-1], ckt._line_labels, self._primitive_povm_labels
+            )
+        if not self._has_povms and not self.strict:
+            return None, False
+        try:
+            return self.model._resolve_missing_povm_lbl(
+                ckt, self.povm_lbl_to_append, self._primitive_povm_labels
+            )
+        except ValueError:
+            if self.strict:
+                raise
+            return None, False
+
+    def resolve(self, ckt: _Circuit) -> tuple[Optional[_Label], bool]:
+        """Return ``(resolved_povm_lbl, ckt_ends_in_povm)`` for `ckt`."""
+        written = len(ckt) > 0 and self.model._is_primitive_povm_layer_lbl(ckt[-1])
+        cache_key = (ckt[-1] if written else None, ckt._line_labels)
+        cached = self._cache.get(cache_key)
+        if cached is None:
+            cached = self._resolve_uncached(ckt, written)
+            self._cache[cache_key] = cached
+        povm_lbl, inferred = cached
+        if inferred and povm_lbl is not None:
+            self._warned.append((ckt, povm_lbl))
+        return povm_lbl, written
+
+    def warn(self) -> None:
+        """Emit one aggregated :class:`BitstringConventionWarning` if any targets were inferred."""
+        if not self._warned:
+            return
+        n_warn = len(self._warned)
+        ex_ckt, ex_povm = self._warned[0]
+        plural = "circuit" if n_warn == 1 else "circuits"
+        block_labels = self.model.state_space.tensor_product_block_labels(0)
+        _warn_external(
+            f"Inferred POVM targets from circuit line_labels for {n_warn} {plural} whose "
+            f"line_labels are a permutation or strict subset of the model's state-space order "
+            f"{block_labels!r} (e.g. {ex_ckt.str!r} -> {ex_povm!s}). "
+            f"Write an explicit POVM with targets (such as {ex_povm!s}) to specify the "
+            f"intended outcome bitstring convention unambiguously and silence this warning.",
+            _BitstringConventionWarning,
+        )
 
 
 class Model(_NicelySerializable):
@@ -379,6 +435,36 @@ class Model(_NicelySerializable):
         """
         return ()  # default = no outcomes
 
+    def bulk_circuit_outcomes(
+        self,
+        circuits: Sequence[_Circuit],
+        split_circuits: Optional[Sequence[tuple]] = None,
+        completed_circuits: Optional[Sequence[_Circuit]] = None,
+    ) -> list[tuple]:
+        """
+        Get all possible outcome labels for each circuit in `circuits`.
+
+        Derived classes may accept pre-computed `split_circuits` or `completed_circuits`
+        hints to avoid redundant circuit processing; the base implementation delegates to
+        :meth:`circuit_outcomes`.
+
+        Parameters
+        ----------
+        circuits : Sequence[Circuit]
+            Circuits to get outcomes of.
+
+        split_circuits : Sequence[tuple], optional
+            Optional pre-split circuits hint (ignored by the base implementation).
+
+        completed_circuits : Sequence[Circuit], optional
+            Optional pre-completed circuits hint (ignored by the base implementation).
+
+        Returns
+        -------
+        list[tuple]
+        """
+        return [self.circuit_outcomes(c) for c in circuits]
+
     def compute_num_outcomes(self, circuit):
         """
         The number of outcomes of `circuit`, given by it's existing or implied POVM label.
@@ -409,6 +495,21 @@ class Model(_NicelySerializable):
             Possibly the same object as `circuit`, if no additions are needed.
         """
         return circuit
+
+    def complete_circuits(self, circuits: Sequence[_Circuit]) -> list[_Circuit]:
+        """
+        Adds any implied preparation or measurement layers to each circuit in `circuits`.
+
+        Parameters
+        ----------
+        circuits : Sequence[Circuit]
+            Circuits to act on.
+
+        Returns
+        -------
+        list[Circuit]
+        """
+        return [self.complete_circuit(c) for c in circuits]
 
 
 class OpModel(Model):
@@ -1453,7 +1554,7 @@ class OpModel(Model):
         return split_circuit[0]
     
     
-    def _validate_povm_targets(self, povm_name, targets, source_desc):
+    def _validate_povm_targets(self, povm_name: str, targets: Sequence, source_desc: str) -> tuple:
         """
         Validate `targets` against a single-block model's state space, raising an
         informative `ValueError` on empty, out-of-model, or duplicate target labels.
@@ -1481,7 +1582,9 @@ class OpModel(Model):
             )
         return targets_tup
 
-    def _infer_povm_lbl_from_line_labels(self, povm_name, line_labels):
+    def _infer_povm_lbl_from_line_labels(
+        self, povm_name: str, line_labels: Optional[tuple]
+    ) -> tuple[_Label, bool]:
         """
         Infer explicit POVM targets for targetless POVM `povm_name` from `line_labels`.
 
@@ -1507,7 +1610,12 @@ class OpModel(Model):
         targets = self._validate_povm_targets(povm_name, line_labels, "Circuit line labels")
         return _Label(povm_name, targets), True
 
-    def _resolve_written_povm_lbl(self, povm_lbl, line_labels, primitive_povm_labels_set):
+    def _resolve_written_povm_lbl(
+        self,
+        povm_lbl: _Label,
+        line_labels: Optional[tuple],
+        primitive_povm_labels_set: set[_Label],
+    ) -> tuple[_Label, bool]:
         """
         Resolve a POVM label (written in a circuit or supplied explicitly) into its
         canonical targeted label and whether non-model-order targets were inferred from `line_labels`.
@@ -1527,7 +1635,12 @@ class OpModel(Model):
         )
         return povm_lbl, False
 
-    def _resolve_missing_povm_lbl(self, ckt, povm_lbl_to_append, primitive_povm_labels_set):
+    def _resolve_missing_povm_lbl(
+        self,
+        ckt: _Circuit,
+        povm_lbl_to_append: Optional[Union[_Label, str]],
+        primitive_povm_labels_set: set[_Label],
+    ) -> tuple[_Label, bool]:
         """
         Resolve the POVM label for a circuit that does not end with a POVM layer.
         """
@@ -1558,28 +1671,6 @@ class OpModel(Model):
             )
         sole_lbl = next(iter(self._primitive_povm_label_dict.keys()))
         return self._resolve_written_povm_lbl(sole_lbl, ckt._line_labels, primitive_povm_labels_set)
-
-    def _emit_bitstring_convention_warning(self, warned_examples):
-        """
-        Emit one aggregated :class:`BitstringConventionWarning` for circuits whose POVM targets
-        were inferred from ``line_labels`` that are a permutation or strict subset of the model's
-        state-space order.
-        """
-        if not warned_examples:
-            return
-        n_warn = len(warned_examples)
-        ex_ckt, ex_povm = warned_examples[0]
-        plural = "circuit" if n_warn == 1 else "circuits"
-        block_labels = self.state_space.tensor_product_block_labels(0)
-        _warnings.warn(
-            f"Inferred POVM targets from circuit line_labels for {n_warn} {plural} whose "
-            f"line_labels are a permutation or strict subset of the model's state-space order "
-            f"{block_labels!r} (e.g. {ex_ckt.str!r} -> {ex_povm!s}). "
-            f"Write an explicit POVM with targets (such as {ex_povm!s}) to specify the "
-            f"intended outcome bitstring convention unambiguously and silence this warning.",
-            _BitstringConventionWarning,
-            stacklevel=_external_stacklevel(),
-        )
 
     def split_circuits(self, circuits, erroron=('prep', 'povm'), split_prep=True, split_povm=True):
         """
@@ -1620,122 +1711,46 @@ class OpModel(Model):
         ops_only_circuit : Circuit
         povm_label : Label or None
         """
-        warned_examples = []
-        if split_prep and split_povm: #can avoid some duplicated effort in this case.
+        if not split_prep and not split_povm:
+            return [(None, ckt, None) for ckt in circuits]
+
+        if split_prep:
             primitive_prep_labels_tup = self.primitive_prep_labels
             primitive_prep_labels_set = set(primitive_prep_labels_tup)
-            primitive_povm_labels_set = set(self.primitive_povm_labels)
-            resolved_povm_cache = {}
+            default_prep = primitive_prep_labels_tup[0] if len(primitive_prep_labels_tup) == 1 else None
+            strict_prep = 'prep' in erroron and self._has_primitive_preps()
 
-            split_circuits = []
-            for ckt in circuits:
+        resolver = (
+            _POVMResolver(self, strict='povm' in erroron and self._has_primitive_povms())
+            if split_povm else None
+        )
+
+        split_circuits = []
+        for ckt in circuits:
+            start, stop = 0, len(ckt)
+            prep_lbl, povm_lbl = None, None
+
+            if split_prep:
                 if len(ckt) > 0 and ckt[0] in primitive_prep_labels_set:
                     prep_lbl = ckt[0]
-                    circuit = ckt[1:]
-                elif len(primitive_prep_labels_tup)==1:
-                    prep_lbl = primitive_prep_labels_tup[0]
-                    circuit = ckt  # no explicit prep label to strip; ops circuit is the whole circuit
-                else:
-                    if 'prep' in erroron and self._has_primitive_preps():
-                        msg = f"Cannot resolve state prep in {ckt.str}. There are likely multiple preps in this model."
-                        raise ValueError(msg)
-                    else: 
-                        prep_lbl = None
-                        circuit = ckt  # no prep stripped; ops circuit is the whole circuit
+                    start = 1
+                elif default_prep is not None:
+                    prep_lbl = default_prep
+                elif strict_prep:
+                    raise ValueError(
+                        f"Cannot resolve state prep in {ckt.str}. There are likely multiple preps in this model."
+                    )
 
-                if len(ckt) > 0 and self._is_primitive_povm_layer_lbl(ckt[-1]):
-                    cache_key = (ckt[-1], ckt._line_labels)
-                    cached = resolved_povm_cache.get(cache_key)
-                    if cached is None:
-                        cached = self._resolve_written_povm_lbl(
-                            ckt[-1], ckt._line_labels, primitive_povm_labels_set
-                        )
-                        resolved_povm_cache[cache_key] = cached
-                    povm_lbl, warned = cached
-                    if warned:
-                        warned_examples.append((ckt, povm_lbl))
-                    circuit = circuit[:-1] if circuit is not None else ckt[:-1]
-                elif not self._has_primitive_povms():
-                    povm_lbl = None
-                else:
-                    cache_key = (None, ckt._line_labels)
-                    cached = resolved_povm_cache.get(cache_key)
-                    if cached is None:
-                        try:
-                            cached = self._resolve_missing_povm_lbl(ckt, None, primitive_povm_labels_set)
-                        except ValueError:
-                            if 'povm' in erroron:
-                                raise
-                            cached = (None, False)
-                        resolved_povm_cache[cache_key] = cached
-                    povm_lbl, warned = cached
-                    if warned:
-                        warned_examples.append((ckt, povm_lbl))
-                split_circuits.append((prep_lbl, circuit, povm_lbl))
+            if resolver is not None:
+                povm_lbl, written_povm = resolver.resolve(ckt)
+                if written_povm:
+                    stop -= 1
 
-        elif split_prep:
-            #get the tuple of prep labels to avoid having to access through dict
-            #many times.
-            primitive_prep_labels_tup = self.primitive_prep_labels
-            primitive_prep_labels_set = set(primitive_prep_labels_tup)
+            ops = ckt if (start == 0 and stop == len(ckt)) else ckt[start:stop]
+            split_circuits.append((prep_lbl, ops, povm_lbl))
 
-            split_circuits = []
-            for ckt in circuits:
-                if len(ckt) > 0 and ckt[0] in primitive_prep_labels_set:
-                    prep_lbl = ckt[0]
-                    circuit = ckt[1:]
-                elif primitive_prep_labels_tup:
-                    prep_lbl = primitive_prep_labels_tup[0]
-                    circuit = ckt
-                else:
-                    if 'prep' in erroron and self._has_primitive_preps():
-                        raise ValueError(f"Cannot resolve state prep in {ckt.str}.")
-                    else: 
-                        prep_lbl = None
-                        circuit = ckt
-                split_circuits.append((prep_lbl, circuit, None))
-
-        elif split_povm:
-            primitive_povm_labels_set = set(self.primitive_povm_labels)
-            resolved_povm_cache = {}
-            split_circuits = []
-            for ckt in circuits:
-                if len(ckt) > 0 and self._is_primitive_povm_layer_lbl(ckt[-1]):
-                    cache_key = (ckt[-1], ckt._line_labels)
-                    cached = resolved_povm_cache.get(cache_key)
-                    if cached is None:
-                        cached = self._resolve_written_povm_lbl(
-                            ckt[-1], ckt._line_labels, primitive_povm_labels_set
-                        )
-                        resolved_povm_cache[cache_key] = cached
-                    povm_lbl, warned = cached
-                    if warned:
-                        warned_examples.append((ckt, povm_lbl))
-                    circuit = ckt[:-1]
-                elif not self._has_primitive_povms():
-                    povm_lbl = None
-                    circuit = ckt
-                else:
-                    cache_key = (None, ckt._line_labels)
-                    cached = resolved_povm_cache.get(cache_key)
-                    if cached is None:
-                        try:
-                            cached = self._resolve_missing_povm_lbl(ckt, None, primitive_povm_labels_set)
-                        except ValueError:
-                            if 'povm' in erroron:
-                                raise
-                            cached = (None, False)
-                        resolved_povm_cache[cache_key] = cached
-                    povm_lbl, warned = cached
-                    if warned:
-                        warned_examples.append((ckt, povm_lbl))
-                    circuit = ckt
-                split_circuits.append((None, circuit, povm_lbl))
-        
-        else:
-            split_circuits = [(None, ckt, None) for ckt in circuits]
-
-        self._emit_bitstring_convention_warning(warned_examples)
+        if resolver is not None:
+            resolver.warn()
         return split_circuits
 
     def complete_circuit(self, circuit, prep_lbl_to_prepend=None, povm_lbl_to_append=None):
@@ -1958,8 +1973,13 @@ class OpModel(Model):
 
         return expanded_circuit_outcomes_list
 
-    def complete_circuits(self, circuits, prep_lbl_to_prepend=None, povm_lbl_to_append=None, return_split=False,
-                          _warn_on_inferred_targets=True):
+    def complete_circuits(
+        self,
+        circuits: Sequence[_Circuit],
+        prep_lbl_to_prepend: Optional[Union[_Label, str]] = None,
+        povm_lbl_to_append: Optional[Union[_Label, str]] = None,
+        return_split: bool = False,
+    ) -> Union[list[_Circuit], tuple[list[_Circuit], list[tuple]]]:
         """
         Adds any implied preparation or measurement layers to list of circuits.
 
@@ -1996,78 +2016,54 @@ class OpModel(Model):
         -------
         list of Circuit
         """
+        return self._complete_circuits(
+            circuits, prep_lbl_to_prepend, povm_lbl_to_append, return_split, warn=True
+        )
 
+    def _complete_circuits(
+        self,
+        circuits: Sequence[_Circuit],
+        prep_lbl_to_prepend: Optional[Union[_Label, str]] = None,
+        povm_lbl_to_append: Optional[Union[_Label, str]] = None,
+        return_split: bool = False,
+        warn: bool = True,
+    ) -> Union[list[_Circuit], tuple[list[_Circuit], list[tuple]]]:
         if prep_lbl_to_prepend is None:
             prep_lbl_to_prepend = self._default_primitive_prep_layer_lbl()
-            prep_lbl_tup_to_prepend = (prep_lbl_to_prepend,)
-        else:
-            prep_lbl_tup_to_prepend = (prep_lbl_to_prepend,)
 
         primitive_prep_labels = set(self.primitive_prep_labels)
-        primitive_povm_labels = set(self.primitive_povm_labels)
-        resolved_povm_cache = {}
+        resolver = _POVMResolver(self, povm_lbl_to_append=povm_lbl_to_append, strict=True)
 
         comp_circuits = []
-        if return_split:
-            split_circuits = []
-        warned_examples = []
+        split_circuits = [] if return_split else None
 
         for ckt in circuits:
-            if len(ckt) == 0 or ckt[0] not in primitive_prep_labels:
+            has_prep = len(ckt) > 0 and ckt[0] in primitive_prep_labels
+            if has_prep:
+                prep_lbl = ckt[0]
+                prefix = ()
+            else:
                 if prep_lbl_to_prepend is None:
                     raise ValueError(f"Missing state prep in {ckt.str} and there's no default!")
-                current_prep_lbl_to_prepend = prep_lbl_tup_to_prepend
-            else:
-                current_prep_lbl_to_prepend = ()
+                prep_lbl = prep_lbl_to_prepend
+                prefix = (prep_lbl_to_prepend,)
 
-            replace_trailing_povm = False
-            if len(ckt) == 0 or not self._is_primitive_povm_layer_lbl(ckt[-1]):
-                cache_key = (None, ckt._line_labels)
-                cached = resolved_povm_cache.get(cache_key)
-                if cached is None:
-                    cached = self._resolve_missing_povm_lbl(
-                        ckt, povm_lbl_to_append, primitive_povm_labels
-                    )
-                    resolved_povm_cache[cache_key] = cached
-                resolved_povm, warned = cached
-                current_povm_lbl_to_append = (resolved_povm,)
-            else:
-                cache_key = (ckt[-1], ckt._line_labels)
-                cached = resolved_povm_cache.get(cache_key)
-                if cached is None:
-                    cached = self._resolve_written_povm_lbl(
-                        ckt[-1], ckt._line_labels, primitive_povm_labels
-                    )
-                    resolved_povm_cache[cache_key] = cached
-                resolved_povm, warned = cached
-                if resolved_povm != ckt[-1]:
-                    replace_trailing_povm = True
-                    current_povm_lbl_to_append = (resolved_povm,)
-                else:
-                    current_povm_lbl_to_append = ()
+            povm_lbl, written_povm = resolver.resolve(ckt)
+            keep_written_povm = written_povm and povm_lbl == ckt[-1]
+            suffix = () if keep_written_povm else (povm_lbl,)
+            base_ckt = ckt[:-1] if (written_povm and not keep_written_povm) else ckt
+            comp_circuits.append(base_ckt.sandwich(prefix, suffix))
 
-            if warned:
-                warned_examples.append((ckt, resolved_povm))
-
-            base_ckt = ckt[:-1] if replace_trailing_povm else ckt
             if return_split:
-                if current_prep_lbl_to_prepend and current_povm_lbl_to_append:
-                    split_circuits.append((current_prep_lbl_to_prepend[0], base_ckt, current_povm_lbl_to_append[0]))
-                elif current_prep_lbl_to_prepend and not current_povm_lbl_to_append:
-                    split_circuits.append((current_prep_lbl_to_prepend[0], ckt[:-1], ckt[-1]))
-                elif not current_prep_lbl_to_prepend and current_povm_lbl_to_append:
-                    split_circuits.append((ckt[0], base_ckt[1:], current_povm_lbl_to_append[0]))
-                else:
-                    split_circuits.append((ckt[0], ckt[1:-1], ckt[-1]))
-            comp_circuits.append(base_ckt.sandwich(current_prep_lbl_to_prepend, current_povm_lbl_to_append))
+                start = int(has_prep)
+                stop = len(ckt) - int(written_povm)
+                ops = ckt if (start == 0 and stop == len(ckt)) else ckt[start:stop]
+                split_circuits.append((prep_lbl, ops, povm_lbl))
 
-        if _warn_on_inferred_targets:
-            self._emit_bitstring_convention_warning(warned_examples)
+        if warn:
+            resolver.warn()
 
-        if return_split:
-            return comp_circuits, split_circuits
-        else:
-            return comp_circuits
+        return (comp_circuits, split_circuits) if return_split else comp_circuits
         
     def circuit_parameter_dependence(self, circuits, return_param_circ_map = False):
         """
@@ -2111,9 +2107,9 @@ class OpModel(Model):
         prep_povm_pairs = list(_itertools.product(self.primitive_prep_labels, self.primitive_povm_labels))
         for prep_lbl, povm_lbl in prep_povm_pairs:
             completed_circuits_by_prep_povm.append(
-                self.complete_circuits(
+                self._complete_circuits(
                     circuits, prep_lbl_to_prepend=prep_lbl, povm_lbl_to_append=povm_lbl,
-                    _warn_on_inferred_targets=False,
+                    warn=False,
                 )
             )
         
@@ -2348,7 +2344,7 @@ class OpModel(Model):
         else:
             return None
 
-    def _default_primitive_povm_layer_lbl(self, sslbls=None):
+    def _default_primitive_povm_layer_lbl(self, sslbls: Optional[tuple] = None) -> Optional[_Label]:
         """
         Gets the default POVM label.
 

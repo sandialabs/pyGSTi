@@ -2,6 +2,8 @@
 across ExplicitOpModel, LocalNoiseModel, and CloudNoiseModel.
 """
 import itertools
+from typing import Callable, TypeVar
+import warnings
 import numpy as np
 
 from pygsti.baseobjs import Label
@@ -22,6 +24,8 @@ from pygsti.models import (
 from pygsti.processors import QubitProcessorSpec
 
 from ..util import BaseCase
+
+_T = TypeVar('_T')
 
 
 class TargetedPOVMResolutionTester(BaseCase):
@@ -434,8 +438,7 @@ class TargetedPOVMResolutionTester(BaseCase):
 class LineLabelsPOVMInferenceTester(BaseCase):
     """Tests for unified line_labels POVM target inference, BitstringConventionWarning, and errors."""
 
-    def _catch_bitstring_warnings(self, fn):
-        import warnings
+    def _catch_bitstring_warnings(self, fn: Callable[[], _T]) -> tuple[_T, list[warnings.WarningMessage]]:
         from pygsti.tools.exceptions import BitstringConventionWarning
 
         with warnings.catch_warnings(record=True) as caught:
@@ -822,3 +825,14 @@ class LineLabelsPOVMInferenceTester(BaseCase):
         )
         self.assertEqual(len(w), 1)
         self.assertEqual(povm_lbls, [Label('Mdefault', (1, 0))] * 3)
+
+    def test_base_model_batch_complete_and_outcomes_api(self):
+        from pygsti.models.oplessmodel import SuccessFailModel
+
+        mdl = SuccessFailModel(('Q0',), use_cache=False)
+        circuits = [Circuit([], line_labels=('Q0',)), Circuit([('Gx', 'Q0')], line_labels=('Q0',))]
+        self.assertEqual(mdl.complete_circuits(circuits), circuits)
+        self.assertEqual(
+            mdl.bulk_circuit_outcomes(circuits, completed_circuits=circuits),
+            [mdl.circuit_outcomes(c) for c in circuits],
+        )
