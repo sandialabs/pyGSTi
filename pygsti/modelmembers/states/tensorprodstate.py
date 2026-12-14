@@ -11,6 +11,8 @@ The TensorProductState class and supporting functionality.
 #***************************************************************************************************
 
 
+from __future__ import annotations
+
 import functools as _functools
 import itertools as _itertools
 
@@ -20,13 +22,20 @@ from pygsti.tools.legacytools import deprecate as _deprecate
 from pygsti.tools.legacytools import TERM_SIM_DEPRECATION_MESSAGE as _TERM_SIM_DEPRECATION_MESSAGE
 from pygsti.modelmembers.states.state import State as _State
 from pygsti.modelmembers import modelmember as _modelmember, term as _term
+from pygsti.modelmembers.torchable import Torchable as _Torchable
 from pygsti.baseobjs import statespace as _statespace
 from pygsti.baseobjs import _compatibility as _compat
 from pygsti.tools import listtools as _lt
 from pygsti.tools import matrixtools as _mt
+from pygsti.tools import slicetools as _slct
+from pygsti.tools._static_tls import import_torch as _import_torch
 from pygsti import SpaceT
 
-class TensorProductState(_State):
+from typing import Any, Tuple, TYPE_CHECKING
+if TYPE_CHECKING:
+    import torch as _torch
+
+class TensorProductState(_State, _Torchable):
     """
     A state vector that is a tensor-product of other state vectors.
 
@@ -104,6 +113,24 @@ class TensorProductState(_State):
         numpy.ndarray
         """
         return self._rep.to_dense(on_space)
+
+    def stateless_data(self, real_dtype: _torch.dtype, device: _torch.Device) -> Tuple[Any, ...]:
+        """
+        Returns one `(type(factor), factor.stateless_data(...), inds)` per factor, where `inds`
+        are the factor's local parameter indices. Every factor must itself be `Torchable`.
+        """
+        return tuple((type(factor), factor.stateless_data(real_dtype, device), _slct.to_array(inds))
+                     for factor, inds in zip(self.factors, self._submember_rpindices))
+
+    @staticmethod
+    def torch_base(sd: Tuple[Any, ...], t_param: _torch.Tensor) -> _torch.Tensor:
+        """Differentiable super-ket = Kronecker product of the factors' super-kets, in factor order."""
+        _torch = _import_torch()
+        superkets = [ftype.torch_base(fsd, t_param[inds]) for (ftype, fsd, inds) in sd]
+        product = superkets[0]
+        for superket in superkets[1:]:
+            product = _torch.kron(product, superket)
+        return product
 
     @_deprecate(message=_TERM_SIM_DEPRECATION_MESSAGE, suppress_nested=True)
     def taylor_order_terms(self, order, max_polynomial_vars=100, return_coeff_polys=False):

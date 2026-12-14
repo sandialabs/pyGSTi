@@ -1,6 +1,7 @@
 """
 Unit tests for the Torchable API implementations of ComposedErrorgen, ComputationalBasisState,
-StaticState, StaticPureState, StochasticNoiseOp and DepolarizeOp.
+StaticState, StaticPureState, StochasticNoiseOp, DepolarizeOp, TensorProductState and
+TensorProductPOVM.
 
 For each member we check that ``torch_base`` reproduces the numpy ``to_dense('HilbertSchmidt')``, that
 its Jacobian reproduces the member's numpy derivative, and that a two-qubit model containing the member
@@ -27,9 +28,13 @@ from pygsti.modelmembers.operations.embeddederrorgen import EmbeddedErrorgen
 from pygsti.modelmembers.operations.experrorgenop import ExpErrorgenOp
 from pygsti.modelmembers.operations.lindbladerrorgen import LindbladErrorgen
 from pygsti.modelmembers.operations.stochasticop import StochasticNoiseOp
-from pygsti.modelmembers.povms import ComposedPOVM, ComputationalBasisPOVM
-from pygsti.modelmembers.states import ComposedState, ComputationalBasisState, StaticPureState, StaticState
+from pygsti.modelmembers.povms import ComposedPOVM, ComputationalBasisPOVM, TensorProductPOVM
+from pygsti.modelmembers.states import (
+    ComposedState, ComputationalBasisState, StaticPureState, StaticState, TensorProductState
+)
+from pygsti.models import modelconstruction
 from pygsti.modelpacks import smq2Q_XYCNOT
+from pygsti.processors import QubitProcessorSpec
 from .torchable_test_utils import torch_base_value as _value, torch_base_jacobian
 
 
@@ -170,20 +175,20 @@ def test_static_state_forward_simulation(index):
 # StochasticNoiseOp and DepolarizeOp
 # --------------------------------------------------------------------------------------------------
 
-def _central_difference_deriv(op, eps=1e-4):
-    """d(to_dense)/d(params) by central differences. These superoperators are quadratic in the
-    parameters, for which a central difference is exact up to rounding."""
-    v0 = op.to_vector().copy()
+def _central_difference_deriv(member, eps=1e-4, dense=lambda member: member.to_dense('HilbertSchmidt')):
+    """d(dense(member))/d(params) by central differences. For the stochastic and depolarizing
+    superoperators, which are quadratic in the parameters, this is exact up to rounding."""
+    v0 = member.to_vector().copy()
     columns = []
     for i in range(len(v0)):
         step = np.zeros_like(v0)
         step[i] = eps
-        op.from_vector(v0 + step)
-        plus = op.to_dense('HilbertSchmidt').copy()
-        op.from_vector(v0 - step)
-        minus = op.to_dense('HilbertSchmidt').copy()
+        member.from_vector(v0 + step)
+        plus = dense(member).copy()
+        member.from_vector(v0 - step)
+        minus = dense(member).copy()
         columns.append(((plus - minus) / (2 * eps)).ravel())
-    op.from_vector(v0)
+    member.from_vector(v0)
     return np.stack(columns, axis=1)
 
 
@@ -236,3 +241,105 @@ def test_stochastic_and_depolarizing_noise_forward_simulation():
     # Neither op implements deriv_wrt_params, so the reference Jacobian is the map simulator's
     # finite-difference one.
     assert_torch_matches_reference(model, MapForwardSimulator(), jac_tol=1e-6)
+
+
+# --------------------------------------------------------------------------------------------------
+# TensorProductState and TensorProductPOVM
+# --------------------------------------------------------------------------------------------------
+
+def _tensor_product_spam(spam_type, seed):
+    """The preparation and POVM that create_crosstalk_free_model builds for a tensor-product SPAM
+    type on two qubits, perturbed off the ideal."""
+    pspec = QubitProcessorSpec(2, ['Gxpi2', 'Gypi2', 'Gcnot'], geometry='line')
+    implicit = modelconstruction.create_crosstalk_free_model(pspec, ideal_spam_type=spam_type)
+    rng = np.random.default_rng(seed)
+    members = []
+    for member in (implicit.prep_blks['layers']['rho0'], implicit.povm_blks['layers']['Mdefault']):
+        member = member.copy()
+        member.from_vector(member.to_vector() + 0.02 * rng.standard_normal(member.num_params))
+        members.append(member)
+    return members
+
+
+def _factor_effect_product(povm):
+    """The POVM's effects, one per row in keys() order, as Kronecker products of the factor POVMs'
+    effects. The reference is built from the factors rather than from `povm[k].to_dense()` because
+    the effects a TensorProductPOVM hands out are not refreshed by `TensorProductPOVM.from_vector`."""
+    rows = []
+    for key in povm.keys():
+        row = np.ones(1)
+        for factor, factor_key in zip(povm.factorPOVMs, key):
+            row = np.kron(row, factor[factor_key].to_dense('HilbertSchmidt'))
+        rows.append(row)
+    return np.stack(rows)
+
+
+@pytest.mark.parametrize('spam_type', ['tensor product H+S', 'tensor product full TP'])
+def test_tensorproductstate_torch_base(spam_type):
+    state, _ = _tensor_product_spam(spam_type, 50)
+    assert isinstance(state, TensorProductState) and state.num_params > 0
+    assert np.allclose(_value(state), state.to_dense('HilbertSchmidt'), atol=1e-12)
+    assert np.allclose(torch_base_jacobian(state), state.deriv_wrt_params(), atol=1e-8)
+
+
+@pytest.mark.parametrize('spam_type', ['tensor product H+S', 'tensor product full TP'])
+def test_tensorproductpovm_torch_base(spam_type):
+    _, povm = _tensor_product_spam(spam_type, 51)
+    assert isinstance(povm, TensorProductPOVM) and povm.num_params > 0
+    assert list(povm.keys()) == ['00', '01', '10', '11']
+    assert np.allclose(_value(povm), _factor_effect_product(povm), atol=1e-12)
+    assert np.allclose(_value(povm), np.stack([povm[k].to_dense('HilbertSchmidt') for k in povm.keys()]), atol=1e-12)
+    sd = povm.stateless_data(torch.float64, 'cpu')
+    t_param = torch.from_numpy(povm.to_vector())
+    jacobian = torch.func.jacfwd(lambda tp: TensorProductPOVM.torch_base(sd, tp))(t_param)
+    reference = _central_difference_deriv(povm, eps=1e-5, dense=_factor_effect_product)
+    assert np.allclose(jacobian.reshape(-1, povm.num_params).numpy(), reference, atol=1e-7)
+
+
+def test_tensorproductstate_torch_base_unequal_factors():
+    """Factors of different sizes, one of them static, so the order of the product matters."""
+    one_qubit, two_qubit = QubitSpace([0]), QubitSpace([1, 2])
+    noisy = ComposedState(ComputationalBasisState([1, 0], 'pp', state_space=two_qubit),
+                          DepolarizeOp(two_qubit, initial_rate=0.05))
+    state = TensorProductState([ComputationalBasisState([1], 'pp', state_space=one_qubit), noisy],
+                               QubitSpace([0, 1, 2]))
+    assert state.num_params == 1
+    assert np.allclose(_value(state), state.to_dense('HilbertSchmidt'), atol=1e-12)
+    reference = _central_difference_deriv(state)
+    assert np.allclose(torch_base_jacobian(state), reference, atol=1e-9)
+
+
+@pytest.mark.parametrize('spam_type', ['tensor product H+S', 'tensor product full TP'])
+def test_tensor_product_spam_forward_simulation(spam_type):
+    """The reference Jacobian is a central difference of the map simulator's probabilities taken
+    through `model.from_vector`. The map simulator's own `bulk_dprobs` is not used: on an explicit
+    model it returns zero for a TensorProductPOVM's parameters."""
+    model = _noisy_two_qubit_model()
+    model.preps['rho0'], model.povms['Mdefault'] = _tensor_product_spam(spam_type, 52)
+    circuits = TWO_QUBIT_CIRCUITS
+
+    trial = model.copy()
+    trial.sim = TorchForwardSimulator(dtype=torch.float64, use_gpu=False)
+    trial_probs, trial_jacs = trial.sim.bulk_probs(circuits), trial.sim.bulk_dprobs(circuits)
+
+    ref = model.copy()
+    ref.sim = MapForwardSimulator()
+
+    def reference_probs(vector):
+        ref.from_vector(vector)
+        probs = ref.sim.bulk_probs(circuits)
+        return np.array([probs[c][outcome] for c in circuits for outcome in trial_probs[c]])
+
+    v0, eps = model.to_vector(), 1e-5
+    spam_params = np.concatenate([model.preps['rho0'].gpindices_as_array(),
+                                  model.povms['Mdefault'].gpindices_as_array()])
+    assert len(spam_params) > 0
+    trial_p = np.array([trial_probs[c][outcome] for c in circuits for outcome in trial_probs[c]])
+    trial_J = np.stack([trial_jacs[c][outcome] for c in circuits for outcome in trial_probs[c]])
+    assert np.allclose(trial_p, reference_probs(v0), atol=1e-10)
+    for i in spam_params:
+        step = np.zeros_like(v0)
+        step[i] = eps
+        reference_column = (reference_probs(v0 + step) - reference_probs(v0 - step)) / (2 * eps)
+        assert np.allclose(trial_J[:, i], reference_column, atol=1e-7), i
+    assert np.abs(trial_J[:, spam_params]).max() > 0.1

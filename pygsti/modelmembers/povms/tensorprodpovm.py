@@ -10,6 +10,8 @@ Defines the TensorProductPOVM class
 # http://www.apache.org/licenses/LICENSE-2.0 or in the LICENSE file in the root pyGSTi directory.
 #***************************************************************************************************
 
+from __future__ import annotations
+
 import collections as _collections
 import itertools as _itertools
 
@@ -18,10 +20,17 @@ import numpy as _np
 from pygsti.modelmembers.povms.povm import POVM as _POVM
 from pygsti.modelmembers.povms.tensorprodeffect import TensorProductPOVMEffect as _TensorProductPOVMEffect
 from pygsti.modelmembers import modelmember as _mm
+from pygsti.modelmembers.torchable import Torchable as _Torchable
 from pygsti.baseobjs import statespace as _statespace
+from pygsti.tools import slicetools as _slct
+from pygsti.tools._static_tls import import_torch as _import_torch
+
+from typing import Any, Tuple, TYPE_CHECKING
+if TYPE_CHECKING:
+    import torch as _torch
 
 
-class TensorProductPOVM(_POVM):
+class TensorProductPOVM(_POVM, _Torchable):
     """
     A POVM that is effectively the tensor product of several other POVMs (which can be TP).
 
@@ -144,6 +153,28 @@ class TensorProductPOVM(_POVM):
         """ Needed for OrderedDict-derived classes (to set dict items) """
         return (TensorProductPOVM, ([povm.copy() for povm in self.factorPOVMs],),
                 {'_gpindices': self._gpindices})  # preserve gpindices (but not parent)
+
+    def stateless_data(self, real_dtype: _torch.dtype, device: _torch.Device) -> Tuple[Any, ...]:
+        """
+        Returns one `(type(povm), povm.stateless_data(...), inds)` per factor POVM, where `inds`
+        are the factor's local parameter indices. Every factor POVM must itself be `Torchable`.
+        """
+        return tuple((type(povm), povm.stateless_data(real_dtype, device), _slct.to_array(inds))
+                     for povm, inds in zip(self.factorPOVMs, self._submember_rpindices))
+
+    @staticmethod
+    def torch_base(sd: Tuple[Any, ...], t_param: _torch.Tensor) -> _torch.Tensor:
+        """
+        Differentiable POVM matrix = Kronecker product of the factor POVMs' matrices, in factor
+        order. Each factor's rows are its effects in that factor's `keys()` order, so the product's
+        rows are in this POVM's `keys()` order (the last factor's label varies fastest).
+        """
+        _torch = _import_torch()
+        povm_matrices = [ftype.torch_base(fsd, t_param[inds]) for (ftype, fsd, inds) in sd]
+        product = povm_matrices[0]
+        for povm_matrix in povm_matrices[1:]:
+            product = _torch.kron(product, povm_matrix)
+        return product
 
     def simplify_effects(self, prefix=""):
         """
