@@ -500,27 +500,7 @@ class CloudNoiseLayerRules(_LayerRules):
         POVM or POVMEffect
         """
         # caches['povm-layers'] *are* just complete layers
-        if layerlbl in caches['povm-layers']: return caches['povm-layers'][layerlbl]
-        if layerlbl in model.povm_blks['layers']:
-            return model.povm_blks['layers'][layerlbl]
-        elif layerlbl.name in model.povm_blks['layers']:
-            return model.povm_blks['layers'][layerlbl.name]
-        else:
-            # See if this effect label could correspond to a *marginalized* POVM, and
-            # if so, create the marginalized POVM and add its effects to model.effect_blks['layers']
-            #assert(isinstance(layerlbl, _Lbl))  # Sanity check
-            povmName = _ot.effect_label_to_povm(layerlbl)
-            if povmName in model.povm_blks['layers']:
-                # implicit creation of marginalized POVMs whereby an existing POVM name is used with sslbls that
-                # are not present in the stored POVM's label.
-                mpovm = _povm.MarginalizedPOVM(model.povm_blks['layers'][povmName],
-                                               model.state_space, layerlbl.sslbls)  # cache in FUTURE
-                mpovm_lbl = _Lbl(povmName, layerlbl.sslbls)
-                caches['povm-layers'].update(mpovm.simplify_effects(mpovm_lbl))
-                assert(layerlbl in caches['povm-layers']), "Failed to create marginalized effect!"
-                return caches['povm-layers'][layerlbl]
-            else:
-                raise KeyError("Could not build povm/effect for %s!" % str(layerlbl))
+        return self._resolve_povm_layer_operator(model, layerlbl, model.povm_blks['layers'], caches['povm-layers'])
 
     def operation_layer_operator(self, model, layerlbl, caches):
         """

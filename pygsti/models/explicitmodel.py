@@ -1573,7 +1573,11 @@ class ExplicitOpModel(_mdl.OpModel):
         list
             A list of strings which label the POVM outcomes.
         """
-        return tuple(self.povms[povm_lbl].keys())
+        if povm_lbl in self.povms:
+            return tuple(self.povms[povm_lbl].keys())
+        if isinstance(povm_lbl, _Label) and povm_lbl.name in self.povms:
+            return tuple(_povm.povm_on_targets(self.povms[povm_lbl.name], self.state_space, povm_lbl.sslbls).keys())
+        raise KeyError("No POVM labeled %s!" % str(povm_lbl))
 
     def _member_labels_for_instrument(self, inst_lbl):
         """
@@ -2326,8 +2330,7 @@ class ExplicitLayerRules(_LayerRules):
         -------
         POVM or POVMEffect
         """
-        if layerlbl in caches['povm-layers']: return caches['povm-layers'][layerlbl]
-        return model.povms[layerlbl]  # don't cache this - it's not a new operator
+        return self._resolve_povm_layer_operator(model, layerlbl, model.povms, caches['povm-layers'])
 
     def operation_layer_operator(self, model, layerlbl, caches):
         """

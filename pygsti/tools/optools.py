@@ -2876,6 +2876,30 @@ def effect_label_to_outcome(povm_and_effect_lbl):
         return effect_lbl  # effect label alone *is* the outcome
 
 
+def try_effect_label_to_povm(povm_and_effect_lbl):
+    """
+    Extract the POVM name from a simplified effect label, or return ``None`` if it is not one.
+
+    Simplified effect labels combine a POVM name and an outcome label with an underscore
+    (``<povm>_<effect>``). If `povm_and_effect_lbl` is ``None``, returns ``"NONE"``. If its
+    name contains no ``'_'``, returns ``None``.
+
+    Parameters
+    ----------
+    povm_and_effect_lbl : Label or str or None
+        Candidate simplified effect label.
+
+    Returns
+    -------
+    str or None
+    """
+    if povm_and_effect_lbl is None:
+        return "NONE"  # Dummy label for placeholding
+    name = povm_and_effect_lbl.name if isinstance(povm_and_effect_lbl, _Label) else povm_and_effect_lbl
+    povm_name, sep, _ = name.rpartition('_')
+    return povm_name if sep else None
+
+
 def effect_label_to_povm(povm_and_effect_lbl):
     """
     Extract the POVM label from a "simplified" effect label.
@@ -2895,14 +2919,7 @@ def effect_label_to_povm(povm_and_effect_lbl):
     -------
     str
     """
-    # Helper fn: POVM_ELbl:sslbls -> POVM mapping
-    if povm_and_effect_lbl is None:
-        return "NONE"  # Dummy label for placeholding
-    else:
-        if isinstance(povm_and_effect_lbl, _Label):
-            last_underscore = povm_and_effect_lbl.name.rindex('_')
-            povm_name = povm_and_effect_lbl.name[:last_underscore]
-        else:
-            last_underscore = povm_and_effect_lbl.rindex('_')
-            povm_name = povm_and_effect_lbl[:last_underscore]
-        return povm_name
+    povm_name = try_effect_label_to_povm(povm_and_effect_lbl)
+    if povm_name is None:
+        raise ValueError(f"{povm_and_effect_lbl!r} is not a simplified effect label (expected '<povm>_<effect>').")
+    return povm_name

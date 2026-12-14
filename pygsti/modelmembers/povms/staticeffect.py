@@ -12,9 +12,10 @@ The StaticPOVMEffect class and supporting functionality.
 
 from pygsti.modelmembers.povms.conjugatedeffect import ConjugatedStatePOVMEffect as _ConjugatedStatePOVMEffect
 from pygsti.modelmembers.states.staticstate import StaticState as _StaticState
+from pygsti.modelmembers.torchable import StaticTorchable as _StaticTorchable
 
 
-class StaticPOVMEffect(_ConjugatedStatePOVMEffect):
+class StaticPOVMEffect(_ConjugatedStatePOVMEffect, _StaticTorchable):
     """
     A POVM effect vector that is completely fixed, or "static" (i.e. that posesses no parameters).
 

@@ -334,8 +334,7 @@ class ImplicitOpModel(_mdl.OpModel):
             if povm_lbl in povmdict:
                 return tuple(povmdict[povm_lbl].keys())
             if isinstance(povm_lbl, _Label) and povm_lbl.name in povmdict:
-                return tuple(_povm.MarginalizedPOVM(povmdict[povm_lbl.name],
-                                                    self.state_space, povm_lbl.sslbls).keys())
+                return tuple(_povm.povm_on_targets(povmdict[povm_lbl.name], self.state_space, povm_lbl.sslbls).keys())
 
         raise KeyError("No POVM labeled %s!" % str(povm_lbl))
 

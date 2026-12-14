@@ -230,6 +230,8 @@ class TensorProductPOVM(_POVM):
         """
         for povm, povm_local_inds in zip(self.factorPOVMs, self._submember_rpindices):
             povm.from_vector(v[povm_local_inds], close, dirty_value)
+        for eff in _collections.OrderedDict.values(self):
+            eff._rep.factor_effects_have_changed()
 
     def depolarize(self, amount):
         """

@@ -341,18 +341,18 @@ class TensorProductPOVMEffect(_POVMEffect):
         numpy array
             Array of derivatives, shape == (dimension, num_params)
         """
-        typ = self.factors[0].to_dense("minimal").dtype if len(self.factors) > 0 else 'd'
+        typ = self.factors[0][self.effectLbls[0]].to_dense("minimal").dtype if len(self.factors) > 0 else 'd'
 
         #HACK to deal with fact that output of to_dense is really what is differentiated
         # but this may not match self.dim == self.state_space.dim, e.g. for pure state vecs.
-        dims = [len(fct.to_dense("minimal")) for fct in self.factors]
+        dims = [len(fct[elbl].to_dense("minimal")) for fct, elbl in zip(self.factors, self.effectLbls)]
         dim = int(_np.prod(dims))
 
         derivMx = _np.zeros((dim, self.num_params), typ)
 
         #Product rule to compute jacobian
         # loop over the spamvec/povm we differentiate wrt:
-        for i, (fct, fct_local_inds, fct_dim) in enumerate(zip(self.factors, self._submember_rpindices, dims)):
+        for i, (fct, fct_dim) in enumerate(zip(self.factors, dims)):
             vec = fct[self.effectLbls[i]]
 
             if vec.num_params == 0: continue  # no contribution
@@ -371,9 +371,10 @@ class TensorProductPOVMEffect(_POVMEffect):
                     post = _np.kron(post, fctA[self.effectLbls[j]].to_dense("minimal"))
                 deriv = _np.kron(deriv, post[:, None])  # add a dummy 1-dim to 'post' and do kron properly...
 
-            assert(fct_local_inds is not None), \
+            vec_local_inds = _modelmember._decompose_gpindices(self.gpindices, vec.gpindices)
+            assert(vec_local_inds is not None), \
                 "Error: gpindices has not been initialized for factor %d - cannot compute derivative!" % i
-            derivMx[:, fct_local_inds] += deriv
+            derivMx[:, vec_local_inds] += deriv
 
         derivMx = _compat.reshape_no_copy(derivMx, (dim, self.num_params))  # necessary?
         if wrt_filter is None:

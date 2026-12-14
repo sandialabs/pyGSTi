@@ -43,6 +43,37 @@ from pygsti.tools._static_tls import import_torch as _import_torch
 TORCH_ENABLED = _importlib_util.find_spec('torch') is not None
 
 
+def _resolve_targeted_povms(model: ExplicitOpModel, povm_labels, dtype: torch.dtype, device: torch.device):
+    """
+    Map each stored POVM label to any non-stored targeted POVM labels derived from it.
+
+    Returns ``{stored_label: [(targeted_label, marginal_sd_or_None), ...]}`` where ``None``
+    indicates an exact-order alias of the stored POVM and a tuple is the
+    :meth:`MarginalizedPOVM.stateless_data` used to marginalize the stored POVM's base tensor
+    and Jacobian without re-evaluating its ``torch_base``.
+    """
+    from pygsti.modelmembers.povms.marginalizedpovm import MarginalizedPOVM as _MarginalizedPOVM
+    stored_label_by_id = {id(obj): lbl for lbl, obj in model._iter_parameterized_objs()}
+    marginalized_povms = {}
+    for povm_lbl in povm_labels:
+        if povm_lbl in model.povms:
+            continue
+        resolved = model.circuit_layer_operator(povm_lbl, 'povm')
+        if id(resolved) in stored_label_by_id:
+            parent_lbl = stored_label_by_id[id(resolved)]
+            marginalized_povms.setdefault(parent_lbl, []).append((povm_lbl, None))
+        elif isinstance(resolved, _MarginalizedPOVM) and id(resolved.povm_to_marginalize) in stored_label_by_id:
+            parent_lbl = stored_label_by_id[id(resolved.povm_to_marginalize)]
+            marginalized_povms.setdefault(parent_lbl, []).append(
+                (povm_lbl, resolved.stateless_data(dtype, device))
+            )
+        else:
+            raise ValueError(
+                f"TorchForwardSimulator could not map POVM label {povm_lbl!r} to a stored model POVM."
+            )
+    return marginalized_povms
+
+
 class StatelessCircuit:
     """
     Helper data structure for specifying a quantum circuit (consisting of prep,
@@ -125,6 +156,7 @@ class StatelessModelCircuitStore:
                 self.outcome_probs_dim += c.outcome_probs_dim
         self.circuits = circuits
         self.povm_effect_counts = {lbl: len(order) for lbl, order in povm_effect_orders.items()}
+        self.marginalized_povms = _resolve_targeted_povms(model, povm_effect_orders, dtype, device)
         self.model_dim = model.dim
         self._eval_plan = None
 
@@ -256,6 +288,14 @@ class StatelessModelCircuitStore:
                 for j, expanded_lbl in enumerate(expansions):
                     torch_bases[expanded_lbl] = param_t[j]
 
+            derived_povms = self.marginalized_povms.get(label)
+            if derived_povms is not None:
+                from pygsti.modelmembers.povms.marginalizedpovm import MarginalizedPOVM as _MarginalizedPOVM
+                for derived_lbl, sd in derived_povms:
+                    torch_bases[derived_lbl] = (
+                        param_t if sd is None else _MarginalizedPOVM.torch_marginalize(sd, param_t)
+                    )
+
         return torch_bases
 
     @property
@@ -270,7 +310,8 @@ class StatelessModelCircuitStore:
         if self._eval_plan is None:
             self._eval_plan = TorchEvalPlan(
                 self.circuits, self.param_metadata, self.instrument_expansions,
-                self.povm_effect_counts, self.outcome_probs_dim, self.dtype, self.device
+                self.povm_effect_counts, self.outcome_probs_dim, self.dtype, self.device,
+                marginalized_povms=self.marginalized_povms,
             )
         return self._eval_plan
 
