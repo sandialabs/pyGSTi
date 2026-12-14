@@ -1612,7 +1612,12 @@ class ExplicitOpModel(_mdl.OpModel):
         """
         Create a processor specification from this model with the given qudit labels.
 
-        Currently this only works for models on qudits.
+        The specification records the names and ideal actions of the model's gates,
+        preparations, POVMs and instruments on a qudit register. Preparations must
+        be pure, and each POVM must be a complete set of nonzero projectors.
+        Each instrument must be trace preserving and admit a measure-and-prepare
+        decomposition with pure outputs and orthonormal measured inputs, with at
+        least one term per outcome.
 
         Parameters
         ----------
@@ -1623,6 +1628,12 @@ class ExplicitOpModel(_mdl.OpModel):
         Returns
         -------
         QuditProcessorSpec or QubitProcessorSpec
+
+        Raises
+        ------
+        ValueError
+            If a gate is nonunitary or a preparation, POVM or instrument cannot be
+            expressed in the supported ideal form.
         """
         from pygsti.processors import QubitProcessorSpec as _QubitProcessorSpec
         from pygsti.processors import QuditProcessorSpec as _QuditProcessorSpec
@@ -1706,14 +1717,36 @@ class ExplicitOpModel(_mdl.OpModel):
         assert(len(qudit_labels) == nqudits), \
             "Length of `qudit_labels` must equal %d (not %d)!" % (nqudits, len(qudit_labels))
 
+        prep_names = [str(lbl) for lbl in self.preps.keys()]
+        nonstd_preps = {}
+        for lbl, prep in self.preps.items():
+            spec = _ideal_prep_specifier(str(lbl), prep, self.basis, all_udims)
+            if spec is not None:
+                nonstd_preps[str(lbl)] = spec
+
+        povm_names = [str(lbl) for lbl in self.povms.keys()]
+        nonstd_povms = {}
+        for lbl, povm in self.povms.items():
+            spec = _ideal_povm_specifier(str(lbl), povm, self.basis, all_udims)
+            if spec is not None:
+                nonstd_povms[str(lbl)] = spec
+
+        instrument_names = list(self.instruments.keys())
+        nonstd_instruments = {}
+        for lbl, inst in self.instruments.items():
+            spec = _ideal_instrument_specifier(lbl, inst, self.basis, all_udims)
+            if spec is not None:
+                nonstd_instruments[lbl] = spec
+
+        spam_kwargs = dict(prep_names=prep_names, povm_names=povm_names,
+                           nonstd_preps=nonstd_preps, nonstd_povms=nonstd_povms,
+                           instrument_names=instrument_names, nonstd_instruments=nonstd_instruments)
         if all([udim == 2 for udim in all_udims]):
             return _QubitProcessorSpec(nqudits, list(gate_unitaries.keys()), gate_unitaries, availability,
-                                       qubit_labels=qudit_labels,
-                                       instrument_names=list(self.instruments.keys()), nonstd_instruments=self.instruments)
+                                       qubit_labels=qudit_labels, **spam_kwargs)
         else:
             return _QuditProcessorSpec(qudit_labels, all_udims, list(gate_unitaries.keys()), gate_unitaries,
-                                       availability,
-                                       instrument_names=list(self.instruments.keys()), nonstd_instruments=self.instruments)
+                                       availability, **spam_kwargs)
 
     def copy(self) -> ExplicitOpModel:
         c = super().copy()  # <-- that is indeed an ExplicitOpModel
@@ -1829,6 +1862,351 @@ class ExplicitOpModel(_mdl.OpModel):
     def _op_decomposition(self, op_label):
         """Returns the target and error-generator-containing error map parts of the operation for `op_label` """
         return self.operations[op_label], self.operations[op_label]
+
+
+_SPAM_SPEC_TOL = 1e-6  # absolute tolerance for recognizing ideal (pure / projective) SPAM in a processor spec
+
+
+def _computational_digit_strings(udims):
+    """ Standard-basis outcome strings in index order (first qudit is the most significant digit). """
+    return [''.join(map(str, digits)) for digits in _itertools.product(*[range(ud) for ud in udims])]
+
+
+def _computational_prep_specifier(name, index, udims):
+    """Return a flat-index specifier, or None if the prep name already denotes this basis state."""
+    if name.startswith('rho_') and name[len('rho_'):].isdigit():
+        digits = tuple(map(int, name[len('rho_'):]))
+        if digits == _np.unravel_index(index, udims):
+            return None
+    elif name.startswith('rho') and name[len('rho'):].isdigit():
+        if int(name[len('rho'):]) == index:
+            return None
+    return f'rho{index}'
+
+
+def _spam_matrix(member, basis):
+    """Return a prep or effect matrix in the standard basis."""
+    if member.evotype.minimal_space == 'Hilbert':
+        ket = member.to_dense('Hilbert')
+        return _np.outer(ket, ket.conj())
+    return _bt.vec_to_stdmx(member.to_dense('HilbertSchmidt'), basis, keep_complex=True)
+
+
+def _is_computational_projector(mx, index):
+    residual = mx.copy()
+    residual[index, index] -= 1
+    return _np.linalg.norm(residual) < _SPAM_SPEC_TOL
+
+
+def _ideal_prep_specifier(name, prep, basis, udims):
+    """
+    The processor-spec specifier for an ideal (pure) state preparation, or `None` when `name` already
+    specifies it.  Raises `ValueError` for a prep that isn't a pure state, as `create_processor_spec`
+    does for a gate that isn't unitary.
+    """
+    if isinstance(prep, _state.ComputationalBasisState):
+        index = _np.ravel_multi_index(tuple(prep._zvals), udims)
+        return _computational_prep_specifier(name, index, udims)
+
+    rho = _spam_matrix(prep, basis)
+    diag = _np.real(_np.diag(rho))
+    i = int(_np.argmax(diag))
+    if _is_computational_projector(rho, i):
+        return _computational_prep_specifier(name, i, udims)
+
+    try:
+        psi = _ot.dmvec_to_state(rho.ravel(), tol=_SPAM_SPEC_TOL).ravel()
+    except ValueError:
+        psi = None
+    if (psi is None or abs(_np.trace(rho) - 1.0) >= _SPAM_SPEC_TOL
+            or abs(_np.vdot(psi, psi).real - 1.0) >= _SPAM_SPEC_TOL):
+        raise ValueError(("State preparation '%s' is not a pure state, so it can't be written to a processor"
+                          " specification, which holds only ideal (pure) state preparations.") % name)
+    return _np.real_if_close(psi)
+
+
+def _ideal_povm_specifier(name, povm, basis, udims):
+    """
+    The processor-spec specifier for an ideal (projective) POVM, or `None` when `name` already
+    specifies it.  A computational-basis POVM gets the string specifier `'Mz'`; any other projective
+    POVM gets a dict mapping each effect label to the pure states spanning its projector.  Raises
+    `ValueError` for a POVM that isn't projective, as `create_processor_spec` does for a gate that
+    isn't unitary.
+    """
+    computational_spec = None if name in ('Mdefault', 'Mz') else 'Mz'
+    if isinstance(povm, _povm.ComputationalBasisPOVM) and povm.qubit_filter is None:
+        return computational_spec
+    effects = {str(elbl): _spam_matrix(effect, basis) for elbl, effect in povm.items()}
+    dim = int(_np.prod(udims))
+    completeness_error = _np.linalg.norm(sum(effects.values()) - _np.identity(dim))
+    all_projectors = all(_mt.is_projector(E, _SPAM_SPEC_TOL) for E in effects.values())
+    if not (all_projectors and completeness_error < _SPAM_SPEC_TOL):
+        raise ValueError(("POVM '%s' is not projective, so it can't be written to a processor specification,"
+                          " which holds only ideal (projective) POVMs.") % name)
+
+    strings = _computational_digit_strings(udims)
+    is_computational = set(effects.keys()) == set(strings) and all(
+        _is_computational_projector(effects[s], i) for i, s in enumerate(strings))
+    if is_computational:
+        return computational_spec
+
+    spec = {}
+    for elbl, E in effects.items():
+        if abs(_np.trace(E) - 1.0) < _SPAM_SPEC_TOL:
+            psi = _ot.dmvec_to_state(E.ravel(), tol=_SPAM_SPEC_TOL).ravel()
+            spec[elbl] = [_np.real_if_close(psi)]
+            continue
+        E_real_if_close = _np.real_if_close(E.copy())
+        evecs, evals, _ = _mt.eigendecomposition(E_real_if_close, assume_hermitian=True)
+        spec[elbl] = [_np.real_if_close(evecs[:, k]) for k in range(dim) if evals[k] > 0.5]
+        if not spec[elbl]:
+            raise ValueError(f"POVM '{name}' has a zero effect '{elbl}'. A processor spec requires at least "
+                             "one pure-state component for each effect.")
+    return spec
+
+
+def _ideal_instrument_specifier(name, instrument, basis, udims):
+    """
+    The processor-spec specifier for an ideal instrument, or `None` when `name` already specifies it.
+
+    The computational-basis instrument on qubits gets the string specifier `'Iz'`. Any other ideal
+    instrument gets a dict mapping each member label to a list of `(phi, psi)` pairs of state
+    vectors, with the measured state first and the prepared state second. Raises
+    `ValueError` for an instrument that isn't ideal, as `create_processor_spec` does for a gate
+    that isn't unitary.
+
+    The sections below define "ideal" and derive the procedure that finds the pairs.
+
+    Notation
+    --------
+    H is the system's Hilbert space, of dimension d, equipped with its standard basis. M[H] is
+    the Hilbert--Schmidt space of linear operators on H, with inner product ⟨ A, B ⟩ = tr(A^† B),
+    and S[H] is the set of linear maps (superoperators) from M[H] to M[H]. The adjoint of
+    G ∈ S[H] is the map G^† ∈ S[H] that satisfies ⟨ G^†(X), ρ ⟩ = ⟨ X, G(ρ) ⟩ for all X, ρ ∈ M[H].
+
+    An instrument is a family {G_k} ⊂ S[H] of completely positive maps, indexed by an outcome
+    label k, whose sum is trace preserving. The effect of member k is E_k := G_k^†(1), where 1
+    is the identity operator on H. It is called an effect because
+
+        Pr{ outcome k | ρ } = tr(G_k(ρ)) = ⟨ 1, G_k(ρ) ⟩ = ⟨ E_k, ρ ⟩.
+
+    Ideal instruments
+    -----------------
+    We call an instrument ideal if there are unit vectors ψ_kj ∈ H, and an orthonormal basis
+    {φ_kj} of H indexed by k and j together, for which
+
+        G_k(ρ) = Σ_j ⟨φ_kj| ρ |φ_kj⟩ |ψ_kj⟩⟨ψ_kj|       for all k and all ρ ∈ M[H].       (Eq. 1)
+
+    In words: measure in the basis {φ_kj} and, on finding φ_kj, report outcome k and prepare
+    the state ψ_kj. The specifier for member k is the list of its pairs (φ_kj, ψ_kj).
+
+    Nothing is lost by requiring the ψ_kj to be unit vectors. The effects of (Eq. 1) sum to
+    Σ_kj ‖ψ_kj‖² |φ_kj⟩⟨φ_kj|, and trace preservation requires that sum to be 1.
+
+    Consequences of (Eq. 1)
+    -----------------------
+    Fix one member and drop the subscript k. Write Φ_j = |φ_j⟩⟨φ_j| and Ψ_j = |ψ_j⟩⟨ψ_j|, so
+    that (Eq. 1) reads G(ρ) = Σ_j ⟨ Φ_j, ρ ⟩ Ψ_j.
+
+    Several terms may share an output. Group the indices j by the value of Ψ_j: each group J
+    holds every index whose output is one particular projector, which we call Ψ_J. Define
+
+        U_J := span{φ_j : j ∈ J}        and        P_J := Σ_{j ∈ J} Φ_j,
+
+    so that P_J is the orthogonal projector onto U_J. Collecting terms in (Eq. 1) gives
+
+        G(ρ) = Σ_J ⟨ P_J, ρ ⟩ Ψ_J,                                                        (Eq. 2)
+
+    where the Ψ_J are distinct and the U_J are mutually orthogonal. Every orthonormal basis
+    of U_J gives the same P_J. So when some U_J has dimension two or more, the decomposition
+    in (Eq. 1) is not unique, and the specifier records one valid choice.
+
+    The adjoint of G exchanges the roles of the P_J and the Ψ_J. For all X, ρ ∈ M[H],
+
+        ⟨ X, G(ρ) ⟩ = Σ_J ⟨ P_J, ρ ⟩ ⟨ X, Ψ_J ⟩             // (Eq. 2)
+                    = ⟨ Σ_J ⟨ Ψ_J, X ⟩ P_J , ρ ⟩ ,           // ⟨ · , · ⟩ is conjugate-linear on the left
+
+    and therefore
+
+        G^†(X) = Σ_J ⟨ Ψ_J, X ⟩ P_J.                                                      (Eq. 3)
+
+    Two things follow from (Eq. 3).
+
+      * The effect is E = G^†(1) = Σ_J P_J, because ⟨ Ψ_J, 1 ⟩ = tr(Ψ_J) = 1. This is the
+        orthogonal projector onto U := span{φ_j}, the direct sum of the U_J.
+
+      * If X is Hermitian then the coefficients ⟨ Ψ_J, X ⟩ = ⟨ψ_J| X |ψ_J⟩ are real, so G^†(X)
+        is Hermitian. It acts on each U_J as a multiple of the identity, and it is zero on U^⟂.
+
+    Finding the input states
+    ------------------------
+    Let R be a Hermitian operator, and let S be a matrix whose columns are an orthonormal
+    basis of U. By (Eq. 3), the compression of G^†(R) to U is
+
+        A := S^† G^†(R) S = Σ_J r_J (S^† P_J S),        r_J := ⟨ Ψ_J, R ⟩.                (Eq. 4)
+
+    The matrices S^† P_J S are mutually orthogonal projectors, with ranges S^† U_J, and they
+    sum to S^† E S = I. So (Eq. 4) is a spectral decomposition of A, except that some of the
+    r_J might coincide.
+
+    Call R generic (for this member) if the r_J are distinct. Then the eigenspaces of A are
+    exactly the subspaces S^† U_J. So if W is any unitary matrix of eigenvectors of A, the
+    columns of S W that belong to the eigenvalue r_J are an orthonormal basis of U_J. We take
+    them as the input states of the terms with output Ψ_J.
+
+    A randomly drawn R is generic with probability one. Indeed r_J = r_K says that
+    ⟨ Ψ_J - Ψ_K, R ⟩ = 0, and since Ψ_J ≠ Ψ_K this confines R to a hyperplane in the real
+    vector space of Hermitian operators.
+
+    Two remarks. First, this is the usual device for jointly diagonalizing a commuting family
+    of Hermitian operators, here { G^†(X) : X Hermitian }: diagonalize one generic member.
+    Second, we compress to U so that the zero eigenvalue of G^†(R) on U^⟂ never has to be told
+    apart from an r_J that happens to be near zero.
+
+    Finding the output states
+    -------------------------
+    Let φ be a column of S W. By the above, φ is a unit vector in U_J for some J, and so
+
+        G(|φ⟩⟨φ|) = Σ_K ⟨φ| P_K |φ⟩ Ψ_K           // (Eq. 2)
+                  = Ψ_J.                           // P_J φ = φ, and P_K φ = 0 for K ≠ J
+
+    The output state ψ paired with φ is therefore the eigenvector of G(|φ⟩⟨φ|) for its one
+    nonzero eigenvalue, which is 1. The phases of φ and ψ are arbitrary and don't matter,
+    because (Eq. 1) involves these vectors only through |φ⟩⟨φ| and |ψ⟩⟨ψ|.
+
+    What a returned specifier certifies
+    -----------------------------------
+    The derivation above assumes that the instrument is ideal. The code doesn't. It runs the
+    same steps on whatever instrument it is given, and raises unless all of these tests pass.
+
+      1. Σ_k E_k = 1. (This is trace preservation.)
+      2. Each effect E is an orthogonal projector.
+      3. For each column φ of S W, we have G(|φ⟩⟨φ|) = c |u⟩⟨u| for some unit vector u and
+         some scalar c ≥ 0. We set ψ = √c u.
+      4. G(ρ) = Σ ⟨φ| ρ |φ⟩ |ψ⟩⟨ψ| for all ρ ∈ M[H], summing over the pairs (φ, ψ) of test 3.
+
+    Test 4 is not implied by the others. If P is a projector of rank two, then the map
+    G(ρ) = P ρ P passes tests 2 and 3 as a member of an instrument (with ψ = φ) and fails
+    test 4.
+
+    If all four tests pass, then the instrument is ideal up to the tolerance `_SPAM_SPEC_TOL`,
+    and the returned pairs satisfy (Eq. 1). The argument has three parts.
+
+      * Test 4 is (Eq. 1) for one member. Its φ are orthonormal because S has orthonormal
+        columns and W is unitary.
+
+      * The ψ are unit vectors. Taking the adjoint of test 4, as in (Eq. 3), gives
+        E = Σ c |φ⟩⟨φ|. The φ are an orthonormal basis of the range of E, and E is a projector
+        by test 2, so every c is 1.
+
+      * Input states of different members are orthogonal, and together they form a basis
+        of H. By tests 1 and 2 the E_k are orthogonal projectors that sum to 1, so
+
+            E_k = E_k (Σ_l E_l) E_k = E_k + Σ_{l ≠ k} E_k E_l E_k.
+
+        The operators E_k E_l E_k = (E_l E_k)^† (E_l E_k) are positive semidefinite, and
+        those with l ≠ k sum to zero, so each of them is zero and E_l E_k = 0.
+
+    The spec format requires at least one term per member, so we reject a member with zero
+    effect. An ideal instrument with nonzero effects passes the tests whenever R is generic
+    for each member. We draw R once, from a seeded generator, so that the specifier is
+    reproducible. That one R is not generic for every instrument. When it isn't, W can hold
+    an eigenvector that mixes U_J with U_K, so that φ = x + y with nonzero x ∈ U_J and
+    y ∈ U_K. Then G(|φ⟩⟨φ|) = ‖x‖² Ψ_J + ‖y‖² Ψ_K has rank two, and test 3 rejects the
+    instrument. A failure of genericity can therefore cause a wrong rejection, but it can't
+    produce a wrong specifier.
+
+    Matrix representations
+    ----------------------
+    The code holds X ∈ M[H] as a d x d array and vectorizes it in row-major order,
+    vec(X) = X.ravel(). This is the coefficient vector of X in pyGSTi's 'std' basis, and
+    ⟨ A, B ⟩ = vec(A)^† vec(B). The code holds G ∈ S[H] as the d² x d² matrix M for which
+    vec(G(ρ)) = M vec(ρ). Consequently
+
+      * G^† is represented by M^†, the conjugate transpose of M;
+      * the map ρ ↦ ⟨φ| ρ |φ⟩ |ψ⟩⟨ψ| = ⟨ Φ, ρ ⟩ Ψ is represented by vec(Ψ) vec(Φ)^†; and
+      * test 4 reads M = Σ vec(Ψ) vec(Φ)^†.
+    """
+    dim = int(_np.prod(udims))
+    members = {}
+    for k, member in instrument.items():
+        superop = member.to_dense('HilbertSchmidt')
+        members[str(k)] = _bt.change_basis(superop, basis, 'std')
+    # ^ members[k] is the matrix M that represents G_k.
+
+    def _not_ideal(why):
+        return ValueError(("Instrument '%s' %s, so it can't be written to a processor specification, which holds"
+                           " only ideal instruments (trace preserving, each member a sum of terms"
+                           " rho -> <phi|rho|phi> |psi><psi| with orthonormal input states phi).") % (str(name), why))
+
+    def _adjoint_on(M, X):  # G^†(X), computed from vec(G^†(X)) = M^† vec(X)
+        vec = M.conj().T @ X.ravel()
+        return vec.reshape(dim, dim)
+
+    # Test 1.
+    if not members:
+        raise _not_ideal("is empty and therefore is not trace preserving")
+    identity = _np.identity(dim)
+    total_effect = _adjoint_on(sum(members.values()), identity)
+    if _np.linalg.norm(total_effect - identity) > _SPAM_SPEC_TOL:
+        raise _not_ideal("is not trace preserving")
+
+    # The computational-basis instrument on qubits has a specifier of its own.
+    strings = _computational_digit_strings(udims)
+    if all(ud == 2 for ud in udims) and set(members.keys()) == set(strings):
+        def _ideal_member_error(i, s):  # distance from rho -> <i|rho|i> |i><i|
+            proj_vec = _np.outer(identity[i], identity[i]).ravel()
+            ideal = _np.outer(proj_vec, proj_vec)
+            return _np.linalg.norm(members[s] - ideal)
+        if all(_ideal_member_error(i, s) < _SPAM_SPEC_TOL for i, s in enumerate(strings)):
+            return None if str(name) == 'Iz' else 'Iz'
+
+    # The Hermitian operator R, shared by all members.
+    rng = _np.random.default_rng(20261208)
+    Z = rng.standard_normal((dim, dim)) + 1j * rng.standard_normal((dim, dim))
+    R = Z + Z.conj().T
+    # ^ The generator is local and seeded, so the specifier is reproducible and the caller's
+    #   global random state is left alone.
+
+    spec = {}
+    for k, M in members.items():
+        # Test 2, then an orthonormal basis S for the range U of the effect E.
+        effect = _adjoint_on(M, identity)
+        if not _mt.is_projector(effect, _SPAM_SPEC_TOL):
+            raise _not_ideal("member '%s' has an effect that isn't a projector" % k)
+        evecs, evals, _ = _mt.eigendecomposition(effect, assume_hermitian=True)
+        S = evecs[:, evals > 0.5]
+        if S.shape[1] == 0:
+            raise ValueError(f"Instrument '{name}' member '{k}' has a zero effect. A processor spec requires "
+                             "at least one measure-and-prepare term for each member.")
+        # ^ A projector's eigenvalues are 0 and 1, and its eigenvectors for 1 span its range.
+
+        # The input states are the columns of S W, where W diagonalizes A = S^† G^†(R) S. See (Eq. 4).
+        MdagR = _adjoint_on(M, R)
+        A = S.conj().T @ MdagR @ S
+        W, _, _ = _mt.eigendecomposition(A, assume_hermitian=True)
+        inputs = S @ W
+
+        # Test 3 gives each input state its output state. `rebuilt` accumulates the right side of test 4.
+        terms = []
+        rebuilt = _np.zeros_like(M)
+        for phi in inputs.T:
+            phi_vec = _np.outer(phi, phi.conj()).ravel()   # vec(Φ)
+            output = (M @ phi_vec).reshape(dim, dim)       # G(|φ⟩⟨φ|)
+            try:
+                psi = _ot.dmvec_to_state(output.ravel(), tol=_SPAM_SPEC_TOL).ravel()
+            except ValueError:
+                raise _not_ideal("member '%s' doesn't send each input state to a pure state" % k)
+            psi_vec = _np.outer(psi, psi.conj()).ravel()   # vec(Ψ)
+            rebuilt += _np.outer(psi_vec, phi_vec.conj())  # vec(Ψ) vec(Φ)^†
+            terms.append((_np.real_if_close(phi), _np.real_if_close(psi)))
+
+        # Test 4.
+        if _np.linalg.norm(rebuilt - M) > _SPAM_SPEC_TOL:
+            raise _not_ideal("member '%s' is not a sum of measure-and-prepare terms (coherent projective "
+                             "instruments are not yet representable)" % k)
+        spec[k] = terms
+    return spec
 
 
 def transform_composed_model(mdl: ExplicitOpModel, s : _GaugeGroupElement) -> ExplicitOpModel:

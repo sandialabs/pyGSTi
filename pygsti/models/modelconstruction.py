@@ -935,7 +935,7 @@ def _create_explicit_model(processor_spec, modelnoise, custom_gates=None, evotyp
                             index = _np.dot(inc, list(map(int, bydigit_index)))
                             v[index] = 1.0
                         elif is_prep and spec.startswith("rho") and spec[len('rho'):].isdigit():
-                            index = int(effect_spec[len('rho'):])
+                            index = int(spec[len('rho'):])
                             assert (0 <= index < state_space.udim), \
                                 "Index in '%s' out of bounds for state space with udim %d" % (spec, state_space.udim)
                             v = _np.zeros(state_space.udim); v[index] = 1.0
@@ -949,7 +949,7 @@ def _create_explicit_model(processor_spec, modelnoise, custom_gates=None, evotyp
                     else:
                         raise ValueError("Invalid effect or state prep spec: %s" % str(spec))
 
-                    return _bt.change_basis(_ot.state_to_dmvec(v), 'std', basis)
+                    return _ot.state_to_dmvec(v)
 
                 # elements are key, list-of-2-tuple pairs or numpy array 
                 inst_members = {}
@@ -958,24 +958,18 @@ def _create_explicit_model(processor_spec, modelnoise, custom_gates=None, evotyp
                     if isinstance(inst_effect_spec, _np.ndarray):
                         inst_members[k] = inst_effect_spec.copy()
                         continue
-                    member = None
-                    if isinstance(inst_effect_spec, tuple):
+                    if not isinstance(inst_effect_spec, (tuple, list)) or not inst_effect_spec:
+                        raise ValueError(f"Instrument member '{k}' requires at least one (effect, prep) pair.")
+                    if isinstance(inst_effect_spec, tuple) and isinstance(inst_effect_spec[0], (str, _np.ndarray)):
                         inst_effect_spec = [inst_effect_spec]
-                    elif isinstance(inst_effect_spec, list):
-                        #elements should be 2-tuples corresponding to effect specs and prep effects respectively.
-                        for (effect_spec, prep_spec) in inst_effect_spec:
-                            effect_vec = _spec_to_densevec(effect_spec, is_prep=False)
-                            prep_vec = _spec_to_densevec(prep_spec, is_prep=True)
-                            if member is None:
-                                member = _np.outer(effect_vec, prep_vec)
-                            else:
-                                member += _np.outer(effect_vec, prep_vec)
-                    else:
-                        raise ValueError('Unsupported instrument effect specification. See documentation of `QuditProcessorSpec` or `QubitProcessorSpec` for supported formats.')
 
-                    assert (member is not None), \
-                        "You must provide at least one rank-1 specifier for each instrument member!"
-                    inst_members[k] = member
+                    member = _np.zeros((state_space.dim, state_space.dim), complex)
+                    for effect_spec, prep_spec in inst_effect_spec:
+                        effect_vec = _spec_to_densevec(effect_spec, is_prep=False)
+                        prep_vec = _spec_to_densevec(prep_spec, is_prep=True)
+                        # In matrix-unit coordinates this term maps X to prep * Tr(effect @ X).
+                        member += _np.outer(prep_vec, effect_vec.conj())
+                    inst_members[k] = _bt.change_basis(_np.real_if_close(member), 'std', basis)
                 ideal_instrument = _instrument.Instrument(inst_members)
             else:
                 raise ValueError("Invalid instrument spec: %s" % str(instrument_spec))
@@ -1182,11 +1176,12 @@ def _create_spam_layers(processor_spec, modelnoise, local_noise,
                 return _state.create_from_pure_vector(v, vectype, basis, evotype, state_space=None)
 
             if isinstance(prep_spec, str):
-                if prep_spec.startswith('rho_') and \
-                    all([l in [str(j) for j in processor_spec.qudit_udims[i]] for i,l in enumerate(prep_spec[len('rho_'):])]):
+                if prep_spec.startswith('rho_') and prep_spec[len('rho_'):].isdigit():
                     bydigit_index = prep_spec[len('rho_'):]
                     assert (len(bydigit_index) == num_qudits), \
                         "Wrong number of qudits in '%s': expected %d" % (prep_spec, num_qudits)
+                    if any(int(digit) >= udim for digit, udim in zip(bydigit_index, processor_spec.qudit_udims)):
+                        raise ValueError(f"Qudit index out of bounds in '{prep_spec}'")
                     prep_factors = [_create_ideal_1Q_prep(udim, int(l))
                                     for udim, l in zip(processor_spec.qudit_udims, bydigit_index)]
                 elif prep_spec.startswith("rho") and prep_spec[len('rho'):].isdigit():
@@ -1378,7 +1373,7 @@ def _create_spam_layers(processor_spec, modelnoise, local_noise,
                             effect_components.append(comp_espec)
                         else:
                             raise ValueError("Invalid POVM effect spec: %s" % str(comp_espec))
-                        effects_components.append((k, effect_components))
+                    effects_components.append((k, effect_components))
                 if convert_to_dmvecs:
                     effects = []
                     for k, effect_components in effects_components:

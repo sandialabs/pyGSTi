@@ -521,3 +521,32 @@ class MinimalKrausDecompositionTester(BaseCase):
         kops = ot.minimal_kraus_decomposition(self.superop, self.basis)
         completeness = sum(K.conj().T @ K for K in kops)
         self.assertArraysAlmostEqual(completeness, np.eye(2))
+
+
+class DmvecToStateFallbackTester(BaseCase):
+    """Exercise the eigh fallback in `dmvec_to_state` when `fast_density_rank` returns r == -1."""
+
+    def setUp(self):
+        # Match fast_density_rank's default rng=0 test vector for n=3 and build two orthonormal
+        # vectors orthogonal to it so any Hermitian combination annihilates the test vector.
+        rng = np.random.default_rng(0)
+        test_vec = rng.standard_normal(3) + 1j * rng.standard_normal(3)
+        test_vec /= np.linalg.norm(test_vec)
+        q, _ = np.linalg.qr(np.column_stack([test_vec, np.eye(3)[:, :2]]))
+        self.v, self.w = q[:, 1], q[:, 2]
+
+    def test_fallback_preserves_scale(self):
+        """A scaled rank-1 PSD matrix on the fallback path returns sqrt(alpha) * u, matching the fast path."""
+        dm = 3.0 * np.outer(self.v, self.v.conj())
+        r, _ = ot.fast_density_rank(dm, 1e-6)
+        self.assertEqual(r, -1)
+        psi = ot.dmvec_to_state(dm.ravel(), tol=1e-6).ravel()
+        self.assertArraysAlmostEqual(np.outer(psi, psi.conj()), dm)
+
+    def test_fallback_rejects_indefinite_trace_one(self):
+        """An indefinite trace-1 Hermitian matrix on the fallback path raises ValueError instead of returning a ket."""
+        dm = 1.5 * np.outer(self.v, self.v.conj()) - 0.5 * np.outer(self.w, self.w.conj())
+        r, _ = ot.fast_density_rank(dm, 1e-6)
+        self.assertEqual(r, -1)
+        with self.assertRaises(ValueError):
+            ot.dmvec_to_state(dm.ravel(), tol=1e-6)

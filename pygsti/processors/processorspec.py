@@ -228,12 +228,10 @@ class QuditProcessorSpec(ProcessorSpec):
             - dictionary: A dictionary whose keys are instrument effect labels, and whose values are specifiers used to construct the
               corresponding instrument effects. Instrument effect specifiers can take the following form:
               - numpy array: A numpy array corresponding to the dense representation of the instrument effect.
-              - lists of 2-tuples: Each tuple in this list of 2-tuples is such that the first element corresponds to a POVM effect
-                specifier (see `nonstd_povms` for supported options), and the second element is a state preparation specifier
-                (see `nonstd_preps` for supported options). These specifiers are used to construct appropriate effect and preparation
-                representations which are then have their outer product taken. This is done for each 2-tuple, and the outer products are
-                then summed to get the overall instrument effect. In the case where there is only a single 2-tuple for an instrument effect
-                this tuple can be used directly as the dictionary value (w/o being wrapped in a list) for convenience.
+              - A list of pairs ``(measured_effect, prepared_state)`` specifies a sum of measure-and-prepare terms.
+                For example, ``[('E1', 'rho0')]`` detects |1> and prepares |0> on that outcome.
+                Both positions accept state vectors and computational-basis digit strings. A single pair may be given
+                directly as a tuple.
 
         qubit_labels : list or tuple, optional
             The labels (integers or strings) of the qubits.  If `None`, then the integers starting with zero are used.
@@ -366,6 +364,8 @@ class QuditProcessorSpec(ProcessorSpec):
 
         def _serialize_instrument_member(obj):
             if isinstance(obj, str): return obj
+            if isinstance(obj, tuple) and obj and isinstance(obj[0], (str, _np.ndarray)):
+                obj = [obj]
             #if isinstance(obj, _NicelySerializable): return obj.to_nice_serialization()
             if isinstance(obj, (list, tuple)):
                 assert(all([isinstance(rank1op_spec, (list, tuple)) and len(rank1op_spec) == 2
@@ -445,7 +445,11 @@ class QuditProcessorSpec(ProcessorSpec):
             elif isinstance(obj, dict) and "module" in obj:  # then a NicelySerializable object
                 return _NicelySerializable.from_nice_serialization(obj)
             elif isinstance(obj, list):
-                if len(obj) == 2:
+                def _is_rank1_term(t):  # a serialized (effect, prep) pair: each a string or a 1D encoded vector
+                    return isinstance(t, (list, tuple)) and len(t) == 2 and all(
+                        isinstance(x, str) or (isinstance(x, list) and not any(isinstance(y, list) for y in x))
+                        for x in t)
+                if len(obj) > 0 and all(_is_rank1_term(t) for t in obj):
                     return [(_unserialize_state(espec), _unserialize_state(rspec)) for espec, rspec in obj]
                 else:
                     # TODO: Not quite right parameterization
@@ -1088,12 +1092,10 @@ class QubitProcessorSpec(QuditProcessorSpec):
             - dictionary: A dictionary whose keys are instrument effect labels, and whose values are specifiers used to construct the
                 corresponding instrument effects. Instrument effect specifiers can take the following form:
                 - numpy array: A numpy array corresponding to the dense representation of the instrument effect.
-                - lists of 2-tuples: Each tuple in this list of 2-tuples is such that the first element corresponds to a POVM effect
-                specifier (see `nonstd_povms` for supported options), and the second element is a state preparation specifier
-                (see `nonstd_preps` for supported options). These specifiers are used to construct appropriate effect and preparation
-                representations which are then have their outer product taken. This is done for each 2-tuple, and the outer products are
-                then summed to get the overall instrument effect. In the case where there is only a single 2-tuple for an instrument effect
-                this tuple can be used directly as the dictionary value (w/o being wrapped in a list) for convenience.
+                - A list of pairs ``(measured_effect, prepared_state)`` specifies a sum of measure-and-prepare terms.
+                  For example, ``[('E1', 'rho0')]`` detects |1> and prepares |0> on that outcome.
+                  Both positions accept state vectors and computational-basis digit strings. A single pair may be given
+                  directly as a tuple.
 
         aux_info : dict, optional
             Any additional information that should be attached to this processor spec.

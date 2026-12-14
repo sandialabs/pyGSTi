@@ -1512,13 +1512,15 @@ def dmvec_to_state(dmvec, tol=1e-6):
 
     # The randomized algorithm failed. This is a very unusual case.
     evals, evecs = _np.linalg.eigh(dm)
+    if _np.any(evals < -tol):
+        raise ValueError('Cannot convert non-PSD dmvec to pure state!')
     r = _np.count_nonzero(evals > tol)
     if r > 1:
         raise ValueError('Cannot convert mixed dmvec to pure state!')
     elif r == 0:
         raise ValueError('Cannot convert zero dmvec to pure state!')
     else:
-        psi = evecs[:,-1].reshape((-1, 1))
+        psi = (_np.sqrt(evals[-1]) * evecs[:, -1]).reshape((-1, 1))
         resolve_phase_ambiguity(psi)
         return psi
 
