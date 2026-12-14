@@ -1,5 +1,6 @@
 """
-Unit tests for the Torchable API implementations of ComposedErrorgen.
+Unit tests for the Torchable API implementations of ComposedErrorgen, ComputationalBasisState,
+StaticState and StaticPureState.
 
 For each member we check that ``torch_base`` reproduces the numpy ``to_dense('HilbertSchmidt')``, that
 its Jacobian reproduces the member's numpy derivative, and that a two-qubit model containing the member
@@ -23,6 +24,7 @@ from pygsti.modelmembers.operations.composedop import ComposedOp
 from pygsti.modelmembers.operations.embeddederrorgen import EmbeddedErrorgen
 from pygsti.modelmembers.operations.experrorgenop import ExpErrorgenOp
 from pygsti.modelmembers.operations.lindbladerrorgen import LindbladErrorgen
+from pygsti.modelmembers.states import ComputationalBasisState, StaticPureState, StaticState
 from pygsti.modelpacks import smq2Q_XYCNOT
 from .torchable_test_utils import torch_base_value as _value, torch_base_jacobian
 
@@ -125,4 +127,36 @@ def test_composederrorgen_forward_simulation():
         summed = ComposedErrorgen([EmbeddedErrorgen(ss, [0], _errorgen(1, seed)), shared, _errorgen(2, seed + 10, 'H+S')],
                                   state_space=ss)
         model.operations[label] = ComposedOp([ideal, ExpErrorgenOp(summed)])
+    assert_torch_matches_reference(model, MatrixForwardSimulator())
+
+
+# --------------------------------------------------------------------------------------------------
+# Static states: ComputationalBasisState, StaticState, StaticPureState
+# --------------------------------------------------------------------------------------------------
+
+def _static_states():
+    ss = QubitSpace([0, 1])
+    ket = np.array([1.0, 1.0j, 0.0, -1.0]) / np.sqrt(3)
+    superket = StaticPureState(ket, 'pp', state_space=ss).to_dense('HilbertSchmidt')
+    mixed = 0.8 * superket + 0.2 * ComputationalBasisState([1, 0], 'pp', state_space=ss).to_dense('HilbertSchmidt')
+    return [ComputationalBasisState([0, 1], 'pp', state_space=ss),
+            StaticState(mixed, 'pp', state_space=ss),
+            StaticPureState(ket, 'pp', state_space=ss)]
+
+
+@pytest.mark.parametrize('index', range(3))
+def test_static_state_torch_base(index):
+    state = _static_states()[index]
+    assert state.num_params == 0
+    value = _value(state)
+    assert value.dtype == np.float64 and value.shape == (16,)
+    assert np.allclose(value, state.to_dense('HilbertSchmidt'), atol=1e-14)
+
+
+@pytest.mark.parametrize('index', range(3))
+def test_static_state_forward_simulation(index):
+    """The state as a model's bare preparation, which is how the implicit-model constructors use
+    ComputationalBasisState by default."""
+    model = _noisy_two_qubit_model()
+    model.preps['rho0'] = _static_states()[index]
     assert_torch_matches_reference(model, MatrixForwardSimulator())

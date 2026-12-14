@@ -56,10 +56,12 @@ class Torchable(ModelMember):
 
 class StaticTorchable(Torchable):
     """
-    Mixin for static (non-parameterized) operations on the dense torch path.
+    Mixin for static (non-parameterized) operations and states on the dense torch path.
 
-    A static op contributes a constant dense superoperator and has no free parameters, so its
-    `torch_base` simply returns the baked-in matrix and ignores the (empty) parameter slice.
+    A static member contributes a constant and has no free parameters, so its `torch_base` simply
+    returns the baked-in array and ignores the (empty) parameter slice. That array is whatever
+    `to_dense('HilbertSchmidt')` returns: a superoperator matrix for an operation, a super-ket
+    vector for a state.
     """
 
     def stateless_data(self, real_dtype: _torch.dtype, device: _torch.Device) -> Tuple[_torch.Tensor]:

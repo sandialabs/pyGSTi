@@ -15,11 +15,12 @@ from pygsti.tools.legacytools import deprecate as _deprecate
 from pygsti.tools.legacytools import TERM_SIM_DEPRECATION_MESSAGE as _TERM_SIM_DEPRECATION_MESSAGE
 from pygsti.modelmembers import term as _term
 from pygsti.modelmembers.errorgencontainer import NoErrorGeneratorInterface as _NoErrorGeneratorInterface
+from pygsti.modelmembers.torchable import StaticTorchable as _StaticTorchable
 from pygsti.modelmembers.states.densestate import DensePureState as _DensePureState
 from pygsti.baseobjs.polynomial import Polynomial as _Polynomial
 
 
-class StaticPureState(_DensePureState, _NoErrorGeneratorInterface):
+class StaticPureState(_DensePureState, _NoErrorGeneratorInterface, _StaticTorchable):
     """
     A pure state vector that is completely fixed, or "static" (i.e. that posesses no parameters).
 
