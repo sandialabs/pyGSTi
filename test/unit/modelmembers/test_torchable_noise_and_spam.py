@@ -6,7 +6,7 @@ TensorProductPOVM.
 For each member we check that ``torch_base`` reproduces the numpy ``to_dense('HilbertSchmidt')``, that
 its Jacobian reproduces the member's numpy derivative, and that a two-qubit model containing the member
 gives the same probabilities and probability Jacobian on TorchForwardSimulator as on a reference
-simulator.
+simulator. The last section checks the errors raised for models the simulator cannot handle.
 
 These are skipped if torch is unavailable.
 """
@@ -19,6 +19,7 @@ torch = pytest.importorskip("torch")
 
 from pygsti.baseobjs.statespace import QubitSpace
 from pygsti.circuits import Circuit
+from pygsti.evotypes import Evotype
 from pygsti.forwardsims import MapForwardSimulator, MatrixForwardSimulator, TorchForwardSimulator
 from pygsti.modelmembers.operations.composederrorgen import ComposedErrorgen
 from pygsti.modelmembers.operations.composedop import ComposedOp
@@ -26,9 +27,11 @@ from pygsti.modelmembers.operations.depolarizeop import DepolarizeOp
 from pygsti.modelmembers.operations.embeddedop import EmbeddedOp
 from pygsti.modelmembers.operations.embeddederrorgen import EmbeddedErrorgen
 from pygsti.modelmembers.operations.experrorgenop import ExpErrorgenOp
+from pygsti.modelmembers.operations.identitypluserrorgenop import IdentityPlusErrorgenOp
 from pygsti.modelmembers.operations.lindbladerrorgen import LindbladErrorgen
 from pygsti.modelmembers.operations.stochasticop import StochasticNoiseOp
 from pygsti.modelmembers.povms import ComposedPOVM, ComputationalBasisPOVM, TensorProductPOVM
+from pygsti.modelmembers.torchable import NotTorchableError
 from pygsti.modelmembers.states import (
     ComposedState, ComputationalBasisState, StaticPureState, StaticState, TensorProductState
 )
@@ -343,3 +346,62 @@ def test_tensor_product_spam_forward_simulation(spam_type):
         reference_column = (reference_probs(v0 + step) - reference_probs(v0 - step)) / (2 * eps)
         assert np.allclose(trial_J[:, i], reference_column, atol=1e-7), i
     assert np.abs(trial_J[:, spam_params]).max() > 0.1
+
+
+# --------------------------------------------------------------------------------------------------
+# Errors for models the torch simulator cannot handle
+# --------------------------------------------------------------------------------------------------
+
+def _torch_probs(model):
+    model = model.copy()
+    model.sim = TorchForwardSimulator(dtype=torch.float64, use_gpu=False)
+    return model.sim.bulk_probs(TWO_QUBIT_CIRCUITS)
+
+
+def _error_message(model):
+    with pytest.raises(NotTorchableError) as excinfo:
+        _torch_probs(model)
+    return str(excinfo.value)
+
+
+def test_error_names_a_top_level_member():
+    message = _error_message(smq2Q_XYCNOT.target_model('full'))
+    assert "member rho0 (FullState): FullState is not Torchable" in message
+
+
+def test_error_names_the_path_to_a_nested_member():
+    model = _noisy_two_qubit_model()
+    ss = model.state_space
+    ideal = model.operations[('Gxpi2', 0)].factorops[0]
+    unsupported = IdentityPlusErrorgenOp(_errorgen(1, 60))
+    model.operations[('Gxpi2', 0)] = ComposedOp([ideal, EmbeddedOp(ss, [0], unsupported)])
+    message = _error_message(model)
+    assert ("member Gxpi2:0 (ComposedOp) > factor 1 (EmbeddedOp) > embedded operation (IdentityPlusErrorgenOp): "
+            "IdentityPlusErrorgenOp is not Torchable") in message
+
+
+def test_error_names_an_unsupported_tensor_product_factor():
+    model = _noisy_two_qubit_model()
+    model.preps['rho0'], model.povms['Mdefault'] = _tensor_product_spam('tensor product static', 61)
+    message = _error_message(model)
+    assert "member Mdefault (TensorProductPOVM) > factor POVM 0 (UnconstrainedPOVM)" in message
+
+
+def test_error_for_sparse_error_generator_says_how_to_get_a_dense_one():
+    model = _noisy_two_qubit_model()
+    ideal = model.operations[('Gcnot', 0, 1)].factorops[0]
+    sparse_evotype = Evotype(model.evotype.name, prefer_dense_reps=False)
+    errorgen = LindbladErrorgen.from_error_generator(np.zeros((16, 16)), parameterization='H+S', mx_basis='pp',
+                                                     evotype=sparse_evotype, state_space=model.state_space)
+    assert errorgen._rep_type == 'sparse superop'
+    model.operations[('Gcnot', 0, 1)] = ComposedOp([ideal, ExpErrorgenOp(errorgen)])
+    message = _error_message(model)
+    assert "member Gcnot:0:1 (ComposedOp) > factor 1 (ExpErrorgenOp) > error generator (LindbladErrorgen)" in message
+    assert "sparse representation" in message and "prefer_dense_reps=True" in message
+
+
+def test_error_for_implicit_model():
+    pspec = QubitProcessorSpec(2, ['Gxpi2', 'Gypi2', 'Gcnot'], geometry='line')
+    implicit = modelconstruction.create_crosstalk_free_model(pspec, ideal_gate_type='H+S', ideal_spam_type='H+S')
+    with pytest.raises(TypeError, match="only supports ExplicitOpModel, and this model is a LocalNoiseModel"):
+        _torch_probs(implicit)

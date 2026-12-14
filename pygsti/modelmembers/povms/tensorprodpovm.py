@@ -21,6 +21,7 @@ from pygsti.modelmembers.povms.povm import POVM as _POVM
 from pygsti.modelmembers.povms.tensorprodeffect import TensorProductPOVMEffect as _TensorProductPOVMEffect
 from pygsti.modelmembers import modelmember as _mm
 from pygsti.modelmembers.torchable import Torchable as _Torchable
+from pygsti.modelmembers.torchable import child_stateless_data as _child_stateless_data
 from pygsti.baseobjs import statespace as _statespace
 from pygsti.tools import slicetools as _slct
 from pygsti.tools._static_tls import import_torch as _import_torch
@@ -159,8 +160,11 @@ class TensorProductPOVM(_POVM, _Torchable):
         Returns one `(type(povm), povm.stateless_data(...), inds)` per factor POVM, where `inds`
         are the factor's local parameter indices. Every factor POVM must itself be `Torchable`.
         """
-        return tuple((type(povm), povm.stateless_data(real_dtype, device), _slct.to_array(inds))
-                     for povm, inds in zip(self.factorPOVMs, self._submember_rpindices))
+        factors = []
+        for i, (povm, inds) in enumerate(zip(self.factorPOVMs, self._submember_rpindices)):
+            povm_sd = _child_stateless_data(povm, real_dtype, device, f"factor POVM {i}")
+            factors.append((type(povm), povm_sd, _slct.to_array(inds)))
+        return tuple(factors)
 
     @staticmethod
     def torch_base(sd: Tuple[Any, ...], t_param: _torch.Tensor) -> _torch.Tensor:

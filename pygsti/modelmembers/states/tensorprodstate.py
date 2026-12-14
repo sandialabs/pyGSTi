@@ -23,6 +23,7 @@ from pygsti.tools.legacytools import TERM_SIM_DEPRECATION_MESSAGE as _TERM_SIM_D
 from pygsti.modelmembers.states.state import State as _State
 from pygsti.modelmembers import modelmember as _modelmember, term as _term
 from pygsti.modelmembers.torchable import Torchable as _Torchable
+from pygsti.modelmembers.torchable import child_stateless_data as _child_stateless_data
 from pygsti.baseobjs import statespace as _statespace
 from pygsti.baseobjs import _compatibility as _compat
 from pygsti.tools import listtools as _lt
@@ -119,8 +120,11 @@ class TensorProductState(_State, _Torchable):
         Returns one `(type(factor), factor.stateless_data(...), inds)` per factor, where `inds`
         are the factor's local parameter indices. Every factor must itself be `Torchable`.
         """
-        return tuple((type(factor), factor.stateless_data(real_dtype, device), _slct.to_array(inds))
-                     for factor, inds in zip(self.factors, self._submember_rpindices))
+        factors = []
+        for i, (factor, inds) in enumerate(zip(self.factors, self._submember_rpindices)):
+            factor_sd = _child_stateless_data(factor, real_dtype, device, f"factor {i}")
+            factors.append((type(factor), factor_sd, _slct.to_array(inds)))
+        return tuple(factors)
 
     @staticmethod
     def torch_base(sd: Tuple[Any, ...], t_param: _torch.Tensor) -> _torch.Tensor:

@@ -25,6 +25,7 @@ from pygsti.modelmembers.povms.effect import POVMEffect as _POVMEffect
 from pygsti.modelmembers import modelmember as _modelmember, term as _term
 from pygsti.modelmembers.states.staticstate import StaticState as _StaticState
 from pygsti.modelmembers.torchable import Torchable as _Torchable
+from pygsti.modelmembers.torchable import child_stateless_data as _child_stateless_data
 from pygsti.baseobjs import _compatibility as _compat
 from pygsti import SpaceT
 
@@ -161,7 +162,8 @@ class ComposedPOVMEffect(_POVMEffect, _Torchable):  # , _ErrorMapContainer
         _torch = _import_torch()
         static_vec = _np.ascontiguousarray(self.effect_vec.to_dense('HilbertSchmidt'))
         t_effect = _torch.from_numpy(static_vec).to(dtype=real_dtype, device=device)
-        return (type(self.error_map), self.error_map.stateless_data(real_dtype, device), t_effect)
+        error_map_sd = _child_stateless_data(self.error_map, real_dtype, device, "error map")
+        return (type(self.error_map), error_map_sd, t_effect)
 
     @staticmethod
     def torch_base(sd: Tuple[Any, ...], t_param: _torch.Tensor) -> _torch.Tensor:

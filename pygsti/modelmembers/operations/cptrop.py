@@ -48,6 +48,7 @@ from pygsti.baseobjs.basis import Basis, BuiltinBasis as _BuiltinBasis
 from pygsti.modelmembers.povms.effect import POVMEffect
 from pygsti.modelmembers.operations.linearop import LinearOperator
 from pygsti.modelmembers.torchable import Torchable as _Torchable
+from pygsti.modelmembers.torchable import child_stateless_data as _child_stateless_data
 from pygsti.tools import basistools as _bt
 from pygsti.tools import matrixtools as _mt
 from pygsti.tools import optools as _ot
@@ -292,8 +293,8 @@ class RootConjOperator(LinearOperator, _Torchable):
         toMx  = _torch.from_numpy(to_np).to(dtype=cdtype, device=device)
         from_np = _np.ascontiguousarray(self._basis.create_transform_matrix(std_basis))
         fromMx  = _torch.from_numpy(from_np).to(dtype=cdtype, device=device)
-        return (type(self._effect), self._effect.stateless_data(real_dtype, device), B, toMx, fromMx,
-                self.DERIV_EIGTOL)
+        effect_sd = _child_stateless_data(self._effect, real_dtype, device, "effect")
+        return (type(self._effect), effect_sd, B, toMx, fromMx, self.DERIV_EIGTOL)
 
     @staticmethod
     def torch_base(sd: Tuple[Any, ...], t_param: _torch.Tensor) -> _torch.Tensor:

@@ -24,6 +24,7 @@ from pygsti.modelmembers.povms.computationalpovm import ComputationalBasisPOVM a
 from pygsti.modelmembers.povms.povm import POVM as _POVM
 from pygsti.modelmembers.operations import LinearOperator as _LinearOperator
 from pygsti.modelmembers.torchable import Torchable as _Torchable
+from pygsti.modelmembers.torchable import child_stateless_data as _child_stateless_data
 
 from pygsti.evotypes import Evotype as _Evotype
 from pygsti.modelmembers import operations as _op
@@ -317,8 +318,7 @@ class ComposedPOVM(_POVM, _Torchable):
         base_effects = [self.base_povm[k].to_dense('HilbertSchmidt') for k in self.keys()]
         base_povm_np = _np.ascontiguousarray(_np.stack(base_effects))
         base_povm    = _torch.from_numpy(base_povm_np).to(dtype=real_dtype, device=device)
-        assert isinstance(self.error_map, _Torchable)
-        err_sld = self.error_map.stateless_data(real_dtype, device)
+        err_sld = _child_stateless_data(self.error_map, real_dtype, device, "error map")
         return (base_povm, type(self.error_map), err_sld)
 
     @staticmethod

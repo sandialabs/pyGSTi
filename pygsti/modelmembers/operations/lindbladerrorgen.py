@@ -30,6 +30,7 @@ from pygsti.baseobjs.opcalc import compact_deriv as _compact_deriv, \
 from pygsti.modelmembers.operations.linearop import LinearOperator as _LinearOperator
 from pygsti.modelmembers.operations.lindbladcoefficients import LindbladCoefficientBlock as _LindbladCoefficientBlock
 from pygsti.modelmembers.torchable import Torchable as _Torchable
+from pygsti.modelmembers.torchable import NotTorchableError as _NotTorchableError
 from pygsti.evotypes import Evotype as _Evotype
 from pygsti.baseobjs import statespace as _statespace
 from pygsti.baseobjs.basis import Basis as _Basis
@@ -766,8 +767,12 @@ class LindbladErrorgen(_LinearOperator, _Torchable):
         Dense path only.
         """
         _torch = _import_torch()
-        assert self._rep_type != 'sparse superop', \
-            "LindbladErrorgen.stateless_data (the torch path) requires a dense representation."
+        if self._rep_type == 'sparse superop':
+            raise _NotTorchableError(
+                "this LindbladErrorgen has a sparse representation, and the torch path needs a dense one. "
+                "pyGSTi prefers sparse representations by default once the state space has more than 3 qubits. "
+                f"To get dense ones, build the model with evotype=Evotype('{self._evotype.name}', "
+                "prefer_dense_reps=True), where Evotype is pygsti.evotypes.Evotype.")
         const = _np.ascontiguousarray(self.combined_lindblad_term_superops)
         n_terms = const.shape[0]
         superop_shape = const.shape[1:]

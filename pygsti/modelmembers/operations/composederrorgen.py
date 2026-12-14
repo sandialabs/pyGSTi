@@ -29,6 +29,7 @@ from pygsti.baseobjs.errorgenlabel import GlobalElementaryErrorgenLabel as _Glob
 from pygsti.tools import matrixtools as _mt
 from pygsti.tools import slicetools as _slct
 from pygsti.modelmembers.torchable import Torchable as _Torchable
+from pygsti.modelmembers.torchable import child_stateless_data as _child_stateless_data
 from pygsti import SpaceT
 
 from typing import TYPE_CHECKING, Union, Literal
@@ -226,8 +227,11 @@ class ComposedErrorgen(_LinearOperator, _Torchable):
         Returns one `(type(factor), factor.stateless_data(...), inds)` per factor, where `inds`
         are the factor's local parameter indices. Every factor must itself be `Torchable`.
         """
-        return tuple((type(eg), eg.stateless_data(real_dtype, device), _slct.to_array(inds))
-                     for eg, inds in zip(self.factors, self._submember_rpindices))
+        summands = []
+        for i, (eg, inds) in enumerate(zip(self.factors, self._submember_rpindices)):
+            eg_sd = _child_stateless_data(eg, real_dtype, device, f"summand {i}")
+            summands.append((type(eg), eg_sd, _slct.to_array(inds)))
+        return tuple(summands)
 
     @staticmethod
     def torch_base(sd, t_param: _torch.Tensor) -> _torch.Tensor:
