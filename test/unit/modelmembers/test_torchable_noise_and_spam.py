@@ -1,6 +1,6 @@
 """
 Unit tests for the Torchable API implementations of ComposedErrorgen, ComputationalBasisState,
-StaticState and StaticPureState.
+StaticState, StaticPureState, StochasticNoiseOp and DepolarizeOp.
 
 For each member we check that ``torch_base`` reproduces the numpy ``to_dense('HilbertSchmidt')``, that
 its Jacobian reproduces the member's numpy derivative, and that a two-qubit model containing the member
@@ -21,10 +21,14 @@ from pygsti.circuits import Circuit
 from pygsti.forwardsims import MapForwardSimulator, MatrixForwardSimulator, TorchForwardSimulator
 from pygsti.modelmembers.operations.composederrorgen import ComposedErrorgen
 from pygsti.modelmembers.operations.composedop import ComposedOp
+from pygsti.modelmembers.operations.depolarizeop import DepolarizeOp
+from pygsti.modelmembers.operations.embeddedop import EmbeddedOp
 from pygsti.modelmembers.operations.embeddederrorgen import EmbeddedErrorgen
 from pygsti.modelmembers.operations.experrorgenop import ExpErrorgenOp
 from pygsti.modelmembers.operations.lindbladerrorgen import LindbladErrorgen
-from pygsti.modelmembers.states import ComputationalBasisState, StaticPureState, StaticState
+from pygsti.modelmembers.operations.stochasticop import StochasticNoiseOp
+from pygsti.modelmembers.povms import ComposedPOVM, ComputationalBasisPOVM
+from pygsti.modelmembers.states import ComposedState, ComputationalBasisState, StaticPureState, StaticState
 from pygsti.modelpacks import smq2Q_XYCNOT
 from .torchable_test_utils import torch_base_value as _value, torch_base_jacobian
 
@@ -160,3 +164,75 @@ def test_static_state_forward_simulation(index):
     model = _noisy_two_qubit_model()
     model.preps['rho0'] = _static_states()[index]
     assert_torch_matches_reference(model, MatrixForwardSimulator())
+
+
+# --------------------------------------------------------------------------------------------------
+# StochasticNoiseOp and DepolarizeOp
+# --------------------------------------------------------------------------------------------------
+
+def _central_difference_deriv(op, eps=1e-4):
+    """d(to_dense)/d(params) by central differences. These superoperators are quadratic in the
+    parameters, for which a central difference is exact up to rounding."""
+    v0 = op.to_vector().copy()
+    columns = []
+    for i in range(len(v0)):
+        step = np.zeros_like(v0)
+        step[i] = eps
+        op.from_vector(v0 + step)
+        plus = op.to_dense('HilbertSchmidt').copy()
+        op.from_vector(v0 - step)
+        minus = op.to_dense('HilbertSchmidt').copy()
+        columns.append(((plus - minus) / (2 * eps)).ravel())
+    op.from_vector(v0)
+    return np.stack(columns, axis=1)
+
+
+def _stochastic_op(num_qubits, seed, max_rate=0.02):
+    rates = max_rate * np.random.default_rng(seed).random(4 ** num_qubits - 1)
+    return StochasticNoiseOp(QubitSpace(num_qubits), initial_rates=rates)
+
+
+@pytest.mark.parametrize('num_qubits', [1, 2])
+def test_stochasticnoiseop_torch_base(num_qubits):
+    op = _stochastic_op(num_qubits, 30 + num_qubits)
+    assert op.num_params == 4 ** num_qubits - 1
+    assert np.allclose(_value(op), op.to_dense('HilbertSchmidt'), atol=1e-13)
+    assert np.allclose(torch_base_jacobian(op), _central_difference_deriv(op), atol=1e-9)
+
+
+def test_stochasticnoiseop_torch_base_gell_mann_basis():
+    """The matrix basis need not be the Pauli-product one in which these superoperators are diagonal."""
+    rates = 0.02 * np.random.default_rng(33).random(3)
+    op = StochasticNoiseOp(QubitSpace(1), basis='gm', initial_rates=rates)
+    assert np.allclose(_value(op), op.to_dense('HilbertSchmidt'), atol=1e-13)
+    assert np.allclose(torch_base_jacobian(op), _central_difference_deriv(op), atol=1e-9)
+
+
+@pytest.mark.parametrize('num_qubits', [1, 2])
+def test_depolarizeop_torch_base(num_qubits):
+    op = DepolarizeOp(QubitSpace(num_qubits), initial_rate=0.03)
+    assert op.num_params == 1
+    assert np.allclose(_value(op), op.to_dense('HilbertSchmidt'), atol=1e-13)
+    assert np.allclose(torch_base_jacobian(op), _central_difference_deriv(op), atol=1e-9)
+
+
+def test_stochastic_and_depolarizing_noise_forward_simulation():
+    """Stochastic and depolarizing noise where the implicit-model constructors put it: after a gate
+    (embedded on the gate's qubit), after the preparation, and before the measurement."""
+    model = _noisy_two_qubit_model()
+    ss = model.state_space
+    for label, noise in (
+            (('Gxpi2', 0), EmbeddedOp(ss, [0], _stochastic_op(1, 40))),
+            (('Gypi2', 1), EmbeddedOp(ss, [1], DepolarizeOp(QubitSpace(1), initial_rate=0.02))),
+            (('Gcnot', 0, 1), _stochastic_op(2, 41, max_rate=0.005))):
+        ideal = model.operations[label].factorops[0]
+        assert ideal.num_params == 0
+        model.operations[label] = ComposedOp([ideal, noise])
+    model.preps['rho0'] = ComposedState(ComputationalBasisState([0, 0], 'pp', state_space=ss),
+                                        DepolarizeOp(ss, initial_rate=0.03))
+    spam_noise = ComposedOp([EmbeddedOp(ss, [0], _stochastic_op(1, 42)),
+                             EmbeddedOp(ss, [1], DepolarizeOp(QubitSpace(1), initial_rate=0.01))])
+    model.povms['Mdefault'] = ComposedPOVM(spam_noise, ComputationalBasisPOVM(2, 'default', state_space=ss), 'pp')
+    # Neither op implements deriv_wrt_params, so the reference Jacobian is the map simulator's
+    # finite-difference one.
+    assert_torch_matches_reference(model, MapForwardSimulator(), jac_tol=1e-6)

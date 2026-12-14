@@ -10,6 +10,10 @@ The StochasticNoiseOp class and supporting functionality.
 # http://www.apache.org/licenses/LICENSE-2.0 or in the LICENSE file in the root pyGSTi directory.
 #***************************************************************************************************
 
+from __future__ import annotations
+
+from typing import Iterator, Tuple, TYPE_CHECKING
+
 import numpy as _np
 
 from pygsti.tools.legacytools import deprecate as _deprecate
@@ -17,13 +21,19 @@ from pygsti.tools.legacytools import TERM_SIM_DEPRECATION_MESSAGE as _TERM_SIM_D
 from pygsti.modelmembers.operations.linearop import LinearOperator as _LinearOperator
 from pygsti.modelmembers.operations.krausop import KrausOperatorInterface as _KrausOperatorInterface
 from pygsti.modelmembers import modelmember as _modelmember, term as _term
+from pygsti.modelmembers.torchable import Torchable as _Torchable
+from pygsti.tools import optools as _ot
+from pygsti.tools._static_tls import import_torch as _import_torch
 from pygsti.evotypes import Evotype as _Evotype
 from pygsti.baseobjs import statespace as _statespace
 from pygsti.baseobjs.basis import Basis as _Basis
 from pygsti.baseobjs.polynomial import Polynomial as _Polynomial
 from pygsti import SpaceT
 
-class StochasticNoiseOp(_LinearOperator, _KrausOperatorInterface):
+if TYPE_CHECKING:
+    import torch as _torch
+
+class StochasticNoiseOp(_LinearOperator, _Torchable, _KrausOperatorInterface):
     """
     A stochastic noise operation.
 
@@ -124,6 +134,53 @@ class StochasticNoiseOp(_LinearOperator, _KrausOperatorInterface):
         numpy.ndarray
         """
         return self._rep.to_dense(on_space)
+
+    def _torch_superops(self) -> Tuple[_np.ndarray, Iterator[_np.ndarray]]:
+        """
+        The constant and linear parts of this operation as a function of its error rates.
+
+        The superoperator is `sum_j p_j U_j`, where `U_j` is conjugation by the j-th element of the
+        stochastic basis, `p_j` is the j-th rate for `j >= 1`, and `p_0 = 1 - sum(rates)`. Written
+        in terms of the rates alone this is `U_0 + sum_{j>=1} rates[j-1] * (U_j - U_0)`.
+
+        Returns
+        -------
+        constant : numpy.ndarray
+            `U_0`, as a real matrix in this operation's basis.
+        linear : iterator of numpy.ndarray
+            Yields `U_j - U_0` for `j = 1, 2, ...`, one per rate.
+        """
+        def conjugation_superop(element):
+            superop = _ot.unitary_to_superop(element, self.basis)
+            assert _np.linalg.norm(superop.imag) <= 1e-10 * max(1.0, _np.linalg.norm(superop.real)), \
+                "Stochastic noise superoperators are expected to be real in the operation's basis."
+            return _np.ascontiguousarray(superop.real)
+
+        elements = self.stochastic_basis.elements
+        constant = conjugation_superop(elements[0])
+        linear = (conjugation_superop(element) - constant for element in elements[1:])
+        return constant, linear
+
+    def stateless_data(self, real_dtype: _torch.dtype, device: _torch.Device) -> Tuple[_torch.Tensor, _torch.Tensor]:
+        """
+        Returns `(constant, linear)`: the superoperator at zero error rates, and a stack with one
+        matrix per rate holding that rate's contribution, so that the operation's superoperator is
+        `constant + sum_i rates[i] * linear[i]`. See :meth:`_torch_superops`.
+        """
+        _torch = _import_torch()
+        constant, linear_terms = self._torch_superops()
+        linear = _np.stack(list(linear_terms))
+        t_constant = _torch.from_numpy(constant).to(dtype=real_dtype, device=device)
+        t_linear = _torch.from_numpy(linear).to(dtype=real_dtype, device=device)
+        return (t_constant, t_linear)
+
+    @staticmethod
+    def torch_base(sd: Tuple[_torch.Tensor, _torch.Tensor], t_param: _torch.Tensor) -> _torch.Tensor:
+        """Differentiable superoperator from the parameter tensor; each rate is a parameter squared."""
+        _torch = _import_torch()
+        t_constant, t_linear = sd
+        t_rates = t_param ** 2
+        return t_constant + _torch.tensordot(t_rates, t_linear, dims=1)
 
     @property
     def num_params(self):
