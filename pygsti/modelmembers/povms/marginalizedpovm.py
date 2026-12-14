@@ -20,7 +20,6 @@ import collections as _collections
 from pygsti.modelmembers.povms.povm import POVM as _POVM
 from pygsti.modelmembers.torchable import Torchable as _Torchable
 from pygsti.baseobjs.statespace import StateSpace as _StateSpace
-from pygsti.baseobjs.label import Label as _Label
 from pygsti.tools._static_tls import import_torch as _import_torch
 
 
@@ -122,6 +121,12 @@ class MarginalizedPOVM(_POVM, _Torchable):
         are kept, in the desired output bitstring order.
     """
 
+    povm_to_marginalize: _POVM
+    sslbls_to_marginalize: tuple
+    sslbls_after_marginalizing: tuple
+    indices_to_keep: tuple[int, ...]
+    _elements_to_sum: dict[str, tuple[str, ...]]
+
     def __init__(self, povm_to_marginalize, all_sslbls, sslbls_after_marginalizing):
         """
         Create a MarginalizedPOVM.
@@ -140,6 +145,7 @@ class MarginalizedPOVM(_POVM, _Torchable):
         """
         self.povm_to_marginalize = povm_to_marginalize
 
+        state_space = all_sslbls if isinstance(all_sslbls, _StateSpace) else self.povm_to_marginalize.state_space
         if isinstance(all_sslbls, _StateSpace):
             assert(all_sslbls.num_tensor_product_blocks == 1), \
                 "all_sslbls should only have a single tensor product block!"
@@ -163,13 +169,31 @@ class MarginalizedPOVM(_POVM, _Torchable):
         self.indices_to_keep = tuple(indices)
 
         #Note: we could add special, more efficient, logic when self.povm_to_marginalize is a ComputationalBasisPOVM
+        parent_keys = tuple(self.povm_to_marginalize.keys())
         elements_to_sum = {}
-        for k in self.povm_to_marginalize.keys():
+        for k in parent_keys:
             mk = self.marginalize_effect_label(k)
             if mk in elements_to_sum:
                 elements_to_sum[mk].append(k)
             else:
                 elements_to_sum[mk] = [k]
+        if (
+            parent_keys
+            and isinstance(state_space, _StateSpace)
+            and state_space.num_tensor_product_blocks == 1
+        ):
+            udims = state_space.tensor_product_blocks_udimensions[0]
+            if len(udims) == len(self.sslbls_to_marginalize):
+                for pos, (lbl, udim) in enumerate(zip(self.sslbls_to_marginalize, udims)):
+                    chars = {k[pos] for k in parent_keys}
+                    if len(chars) > udim:
+                        raise ValueError(
+                            f"Cannot marginalize or permute POVM with effect labels {parent_keys!r}: "
+                            f"position {pos} (state-space label {lbl!r}, dimension {udim}) has "
+                            f"{len(chars)} distinct character(s) {sorted(chars)!r}, expected at most {udim}. "
+                            f"Use model-order line labels {self.sslbls_to_marginalize!r} or an explicit "
+                            f"model-order POVM for POVMs with non-bitstring effect labels."
+                        )
         self._elements_to_sum = {k: tuple(v) for k, v in elements_to_sum.items()}  # convert to tuples
         super(MarginalizedPOVM, self).__init__(self.povm_to_marginalize.state_space, self.povm_to_marginalize.evotype,
                                                rep=None)  # TODO - make marginalized POVM rep type?
@@ -280,7 +304,14 @@ class MarginalizedPOVM(_POVM, _Torchable):
         elbl : str
             Effect label (typically of the parent POVM) to marginalize.
         """
-        assert(len(elbl) == len(self.sslbls_to_marginalize))
+        if len(elbl) != len(self.sslbls_to_marginalize):
+            raise ValueError(
+                f"Cannot marginalize or permute POVM effect label {elbl!r}: expected length "
+                f"{len(self.sslbls_to_marginalize)} (one character per state-space label in "
+                f"{self.sslbls_to_marginalize!r}), got {len(elbl)}. "
+                f"Use model-order line labels {self.sslbls_to_marginalize!r} or an explicit "
+                f"model-order POVM for POVMs with non-bitstring effect labels."
+            )
         return ''.join([elbl[i] for i in self.indices_to_keep])
 
     def __contains__(self, key):
@@ -352,14 +383,9 @@ class MarginalizedPOVM(_POVM, _Torchable):
         -------
         OrderedDict of POVMEffects
         """
-        if isinstance(prefix, _Label):  # Deal with case when prefix isn't just a string
-            simplified = _collections.OrderedDict(
-                [(_Label(prefix.name + '_' + k, prefix.sslbls), self[k]) for k in self.keys()])
-        else:
-            if prefix: prefix += "_"
-            simplified = _collections.OrderedDict(
-                [(prefix + k, self[k]) for k in self.keys()])
-        return simplified
+        if prefix:
+            prefix = prefix + "_"
+        return _collections.OrderedDict((prefix + k, self[k]) for k in self.keys())
 
     def stateless_data(self, real_dtype: _torch.dtype, device: _torch.Device) -> Tuple[Any, ...]:
         _torch = _import_torch()

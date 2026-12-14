@@ -14,6 +14,7 @@ import collections as _collections
 
 import numpy as _np
 
+from pygsti.layouts.copalayout import _fill_from_cache
 from pygsti.layouts.distlayout import DistributableCOPALayout as _DistributableCOPALayout
 from pygsti.layouts.distlayout import _DistributableAtom
 from pygsti.layouts.evaltree import EvalTree as _EvalTree
@@ -70,6 +71,11 @@ class _MatrixCOPALayoutAtom(_DistributableAtom):
         and therefore the parent layout.
     """
 
+    tree: _EvalTree
+    _num_nonscratch_tree_items: int
+    indices_by_spamtuple: dict
+    elindex_outcome_tuples: dict
+
     def __init__(self, unique_complete_circuits, unique_nospam_circuits, circuits_by_unique_nospam_circuits,
                  ds_circuits, group, helpful_scratch, model, unique_circuits, dataset=None, expanded_and_separated_circuit_cache=None,
                  double_expanded_nospam_circuits_cache = None):
@@ -95,37 +101,21 @@ class _MatrixCOPALayoutAtom(_DistributableAtom):
                     for sep_povm_c, outcomes in expc_outcomes.items():  # for each expanded cir from unique_i-th circuit
                         prep_lbl = sep_povm_c.circuit_without_povm[0]
                         exp_nospam_c = sep_povm_c.circuit_without_povm[1:]  # sep_povm_c *always* has prep lbl
-                        spam_tuples = [(prep_lbl, elabel) for elabel in sep_povm_c.full_effect_labels]
-                        outcome_by_spamtuple = {st:outcome for st, outcome in zip(spam_tuples, outcomes)}
+                        rows = _expanded_nospam_circuit_outcomes.setdefault(exp_nospam_c, [])
+                        rows.extend(((prep_lbl, effect), outcome, unique_i)
+                                    for effect, outcome in zip(sep_povm_c.full_effect_labels, outcomes))
 
-                        #Now add these outcomes to `expanded_nospam_circuit_outcomes` - note that multiple "unique_i"'s
-                        # may exist for the same expanded & without-spam circuit (exp_nospam_c) and so we need to
-                        # keep track of a list of unique_i indices for each circuit and spam tuple below.
-                        if exp_nospam_c not in _expanded_nospam_circuit_outcomes:
-                            _expanded_nospam_circuit_outcomes[exp_nospam_c] = {st:(outcome, [unique_i]) for st, outcome in zip(spam_tuples, outcomes)}
-                        else:
-                            for st, outcome in outcome_by_spamtuple.items():
-                                if st in _expanded_nospam_circuit_outcomes[exp_nospam_c]:
-                                    existing_outcome, existing_unique_is = \
-                                        _expanded_nospam_circuit_outcomes[exp_nospam_c][st]
-                                    assert(existing_outcome == outcome), "Outcome should be same when spam tuples are!"
-                                    assert(unique_i not in existing_unique_is)  # SLOW - remove?
-                                    existing_unique_is.append(unique_i)
-                                else:
-                                    _expanded_nospam_circuit_outcomes[exp_nospam_c][st] = (outcome, [unique_i])
-
-        # keys = expanded circuits w/out SPAM layers; values = spamtuple => (outcome, unique_is) dictionary that
-        # keeps track of which "unique" circuit indices having each spamtuple / outcome.
-        expanded_nospam_circuit_outcomes = dict()
+        # Each product is shared. Keep every (SPAM, outcome, original row) that uses it.
+        expanded_nospam_circuit_outcomes = {}
         add_expanded_circuits(group, expanded_nospam_circuit_outcomes)
         expanded_nospam_circuits = {i:cir for i, cir in enumerate(expanded_nospam_circuit_outcomes.keys())}
 
         # add suggested scratch to the "final" elements as far as the tree creation is concerned
         # - this allows these scratch element to help balance the tree.
         if helpful_scratch:
-            expanded_nospam_circuit_outcomes_plus_scratch = expanded_nospam_circuit_outcomes.copy()
-            add_expanded_circuits(helpful_scratch, expanded_nospam_circuit_outcomes_plus_scratch)
-            expanded_nospam_circuits_plus_scratch = {i:cir for i, cir in enumerate(expanded_nospam_circuit_outcomes_plus_scratch.keys())}
+            scratch_circuits = {}
+            add_expanded_circuits(helpful_scratch, scratch_circuits)
+            expanded_nospam_circuits_plus_scratch = dict(enumerate(expanded_nospam_circuit_outcomes | scratch_circuits))
         else:
             expanded_nospam_circuits_plus_scratch = expanded_nospam_circuits.copy()
         
@@ -148,36 +138,26 @@ class _MatrixCOPALayoutAtom(_DistributableAtom):
         # quantity plus a spam-tuple. We order the final indices so that all the outcomes corresponding to a
         # given spam-tuple are contiguous.
 
-        tree_indices_by_spamtuple = dict()  # "tree" indices index expanded_nospam_circuits
-        for i, c in expanded_nospam_circuits.items():
-            for spam_tuple in expanded_nospam_circuit_outcomes[c].keys():
-                if spam_tuple not in tree_indices_by_spamtuple: tree_indices_by_spamtuple[spam_tuple] = []
-                tree_indices_by_spamtuple[spam_tuple].append(i)
+        # A tree item can serve multiple input circuits, but each data row needs
+        # its own element for counts, weights, residuals and derivatives.
+        rows_by_spamtuple = _collections.defaultdict(list)
+        for tree_index, circuit in expanded_nospam_circuits.items():
+            for spam_tuple, outcome, unique_i in expanded_nospam_circuit_outcomes[circuit]:
+                rows_by_spamtuple[spam_tuple].append((tree_index, unique_i, outcome))
 
-        #Assign element indices, starting at `offset`
-        # now that we know how many of each spamtuple there are, assign final element indices.
-        local_offset = 0
-        self.indices_by_spamtuple = dict()  # values are (element_indices, tree_indices) tuples.
-        for spam_tuple, tree_indices in tree_indices_by_spamtuple.items():
-            self.indices_by_spamtuple[spam_tuple] = (slice(local_offset, local_offset + len(tree_indices)),
-                                                     _slct.list_to_slice(tree_indices, array_ok=True))
-            local_offset += len(tree_indices)
-            #TODO: allow tree_indices to be None or a slice?
+        self.indices_by_spamtuple = {}
+        elindex_outcome_tuples = {i: [] for i in range(len(unique_complete_circuits))}
+        num_elements = 0
+        for spam_tuple, rows in rows_by_spamtuple.items():
+            element_indices = slice(num_elements, num_elements + len(rows))
+            tree_indices = [tree_index for tree_index, _, _ in rows]
+            self.indices_by_spamtuple[spam_tuple] = (element_indices, _slct.list_to_slice(tree_indices, array_ok=True))
+            for element, (_, unique_i, outcome) in enumerate(rows, num_elements):
+                elindex_outcome_tuples[unique_i].append((element, outcome))
+            num_elements += len(rows)
 
-        element_slice = None  # slice(offset, offset + local_offset)  # *global* (of parent layout) element-index slice
-        num_elements = local_offset
-
-        elindex_outcome_tuples = {unique_i: list() for unique_i in range(len(unique_complete_circuits))}
-
-        for spam_tuple, (element_indices, tree_indices) in self.indices_by_spamtuple.items():
-            for elindex, tree_index in zip(_slct.indices(element_indices), _slct.to_array(tree_indices)):
-                outcome_by_spamtuple = expanded_nospam_circuit_outcomes[expanded_nospam_circuits[tree_index]]
-                outcome, unique_is = outcome_by_spamtuple[spam_tuple]
-                for unique_i in unique_is:
-                    elindex_outcome_tuples[unique_i].append((elindex, outcome))  # *local* element indices
         self.elindex_outcome_tuples = elindex_outcome_tuples
-
-        super().__init__(element_slice, num_elements)
+        super().__init__(None, num_elements)  # element slice is assigned by the parent layout
 
     def nonscratch_cache_view(self, a, axis=None):
         """
@@ -316,13 +296,11 @@ class MatrixCOPALayout(_DistributableCOPALayout):
         if self.completed_circuit_cache is None:
             unique_complete_circuits, split_unique_circuits = model.complete_circuits(unique_circuits, return_split=True)
         else:
-            unique_complete_circuits = []
-            for c in unique_circuits:
-                comp_ckt = self.completed_circuit_cache.get(c, None)
-                if comp_ckt is not None:
-                    unique_complete_circuits.append(comp_ckt)
-                else:
-                    unique_complete_circuits.append(model.complete_circuit(c))
+            unique_complete_circuits = _fill_from_cache(
+                unique_circuits,
+                self.completed_circuit_cache,
+                lambda missing: model.complete_circuits([unique_circuits[i] for i in missing]),
+            )
         #Note: "unique" means a unique circuit *before* circuit-completion, so there could be duplicate
         # "unique circuits" after completion, e.g. "rho0Gx" and "Gx" could both complete to "rho0GxMdefault_0".
 

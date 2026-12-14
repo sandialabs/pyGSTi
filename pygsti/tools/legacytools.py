@@ -34,6 +34,29 @@ TERM_SIM_DEPRECATION_MESSAGE = (
     "See https://github.com/sandialabs/pyGSTi/issues/916.")
 
 
+def warn_external(message: str, category: type[Warning]) -> None:
+    """
+    Emit a warning attributed to the first caller frame outside the ``pygsti`` package.
+
+    Parameters
+    ----------
+    message : str
+        Warning message text.
+
+    category : type[Warning]
+        Warning class to emit (for example, :class:`pyGSTiDeprecationWarning` or
+        :class:`BitstringConventionWarning`).
+    """
+    if _HAS_SKIP_FILE_PREFIXES:
+        _warnings.warn(message, category, skip_file_prefixes=(_PYGSTI_DIR,))
+    else:  # Python 3.10, 3.11: count the frames up to the first one outside pygsti
+        frame, stacklevel = _sys._getframe(), 1
+        while frame is not None and frame.f_code.co_filename.startswith(_PYGSTI_DIR):
+            frame, stacklevel = frame.f_back, stacklevel + 1
+        del frame  # break the frame/locals reference cycle
+        _warnings.warn(message, category, stacklevel=stacklevel)
+
+
 def warn_deprecated(name, replacement=None, message=None):
     """
     Formats and issues a deprecation warning message.
@@ -67,14 +90,7 @@ def warn_deprecated(name, replacement=None, message=None):
         if replacement is not None:
             message += '\n    '
             message += 'Please use {} instead.'.format(replacement)
-    if _HAS_SKIP_FILE_PREFIXES:
-        _warnings.warn(message, _pyGSTiDeprecationWarning, skip_file_prefixes=(_PYGSTI_DIR,))
-    else:  # Python 3.10, 3.11: count the frames up to the first one outside pygsti
-        frame, stacklevel = _sys._getframe(), 1
-        while frame is not None and frame.f_code.co_filename.startswith(_PYGSTI_DIR):
-            frame, stacklevel = frame.f_back, stacklevel + 1
-        del frame  # break the frame/locals reference cycle
-        _warnings.warn(message, _pyGSTiDeprecationWarning, stacklevel=stacklevel)
+    warn_external(message, _pyGSTiDeprecationWarning)
 
 
 def deprecate(replacement=None, message=None, suppress_nested=False):

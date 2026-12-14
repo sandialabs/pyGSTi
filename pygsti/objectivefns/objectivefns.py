@@ -14,7 +14,7 @@ import itertools as _itertools
 import sys as _sys
 import time as _time
 import pathlib as _pathlib
-from typing import Callable, Literal, Union, Tuple, Hashable, Optional
+from typing import Callable, Literal, Sequence, Union, Tuple, Hashable, Optional
 import warnings as _warnings
 
 import numpy as _np
@@ -25,12 +25,14 @@ from pygsti.layouts.distlayout import DistributableCOPALayout as _DistributableC
 from pygsti.layouts.matrixlayout import MatrixCOPALayout as _MatrixCOPALayout
 from pygsti.tools import slicetools as _slct, mpitools as _mpit, sharedmemtools as _smt
 from pygsti.tools.metaprogramming import set_docstring
+from pygsti.circuits.circuit import Circuit as _Circuit
 from pygsti.circuits.circuitlist import CircuitList as _CircuitList
+from pygsti.data.dataset import DataSet as _DataSet
 from pygsti.baseobjs.resourceallocation import ResourceAllocation as _ResourceAllocation
 from pygsti.baseobjs.nicelyserializable import NicelySerializable as _NicelySerializable
 from pygsti.baseobjs.verbosityprinter import VerbosityPrinter as _VerbosityPrinter
 from pygsti.baseobjs import _compatibility as _compat
-from pygsti.models.model import OpModel as _OpModel, Model as _Model
+from pygsti.models.model import Model as _Model
 
 
 
@@ -921,6 +923,34 @@ class ModelDatasetCircuitsStore(object):
     that holds the values of an objective function at a certain parameter-space
     point.
     """
+    model: _Model
+    dataset: _DataSet
+    resource_alloc: _ResourceAllocation
+    layout: _COPALayout
+    circuits: _CircuitList
+    global_circuits: _CircuitList
+    ds_circuits: Sequence[_Circuit]
+    array_types: Sequence[str]
+    outcome_count_by_circuit_cache: Optional[dict[_Circuit, int]]
+    split_circuit_cache: Optional[dict]
+    split_circuits: Optional[list[tuple]]
+    counts: Optional[_np.ndarray]
+    total_counts: Optional[_np.ndarray]
+    freqs: Optional[_np.ndarray]
+    firsts: Union[list[int], _np.ndarray, None]
+    indicesOfCircuitsWithOmittedData: Union[list[int], _np.ndarray, None]
+    dprobs_omitted_rowsum: Optional[_np.ndarray]
+    time_dependent: bool
+    global_nelements: int
+    global_nparams: Optional[int]
+    global_nparams2: Optional[int]
+    host_nelements: int
+    host_nparams: Optional[int]
+    host_nparams2: Optional[int]
+    nelements: int
+    nparams: int
+    nparams2: int
+
     def __init__(self, model, dataset, circuits=None, resource_alloc=None, array_types=(),
                  precomp_layout=None, verbosity=0, outcome_count_by_circuit=None):
         self.dataset = dataset
@@ -1012,6 +1042,17 @@ class ModelDatasetCircuitsStore(object):
         return self.dataset.degrees_of_freedom(self.ds_circuits,
                                                aggregate_times=not self.time_dependent)
 
+    def _num_outcomes(self, indices: Sequence[int]) -> list[int]:
+        """Return outcome counts for `self.circuits` at `indices`, reusing completed circuits when available."""
+        if not indices:
+            return []
+        if type(self.model).compute_num_outcomes is not _Model.compute_num_outcomes:
+            return [self.model.compute_num_outcomes(self.circuits[i]) for i in indices]
+        source = self.layout.complete_circuits
+        if source is None:
+            source = self.circuits
+        return [len(o) for o in self.model.bulk_circuit_outcomes([source[i] for i in indices])]
+
     def add_omitted_freqs(self, printer=None, force=False):
         """
         Detect omitted frequencies (assumed to be 0) so we can compute objective fn correctly
@@ -1021,22 +1062,14 @@ class ModelDatasetCircuitsStore(object):
             self.firsts = [] 
             self.indicesOfCircuitsWithOmittedData = []
 
-            if self.outcome_count_by_circuit_cache is None:
-                #bulk compute the number of outcomes.
-                if isinstance(self.model, _OpModel) and self.split_circuits is not None:
-                    bulk_outcomes_list = self.model.bulk_circuit_outcomes(self.circuits, split_circuits=self.split_circuits)
-                    num_outcomes_list = [len(outcome_tup) for outcome_tup in bulk_outcomes_list]
-                else:
-                    num_outcomes_list = [self.model.compute_num_outcomes(c) for c in self.circuits]
+            cache = self.outcome_count_by_circuit_cache
+            if cache is None:
+                num_outcomes_list = self._num_outcomes(range(len(self.circuits)))
             else:
-                num_outcomes_list = []
-                for ckt in self.circuits:
-                    num_outcomes = self.outcome_count_by_circuit_cache.get(ckt, None)
-                    if num_outcomes is None:
-                        num_outcomes = self.model.compute_num_outcomes(ckt)
-                        #also add this to the cache, just in case it is later needed.
-                        self.outcome_count_by_circuit_cache[ckt] = num_outcomes
-                    num_outcomes_list.append(num_outcomes)
+                missing = [i for i, c in enumerate(self.circuits) if c not in cache]
+                for i, n in zip(missing, self._num_outcomes(missing)):
+                    cache[self.circuits[i]] = n
+                num_outcomes_list = [cache[c] for c in self.circuits]
 
             for i in range(len(self.circuits)):
                 indices = self.layout.indices_for_index(i)

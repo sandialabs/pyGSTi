@@ -246,7 +246,8 @@ class POVM(_mm.ModelMember, _collections.OrderedDict):
         Return a POVM effect equal to the sum of the effects named by `effect_labels`.
 
         For a single label, returns ``self[effect_labels[0]]`` directly. For multiple
-        labels, returns a static effect when all summands have zero parameters and a
+        labels, pure-state simulations sum the individual Born probabilities. Density
+        matrix simulations return a static effect for zero-parameter summands and a
         parameter-preserving :class:`SumPOVMEffect` otherwise. Subclasses that can
         factor shared structure out of the sum (such as :class:`ComposedPOVM`, where
         ``sum_k M^dag e_k = M^dag sum_k e_k``) override this method.
@@ -263,6 +264,9 @@ class POVM(_mm.ModelMember, _collections.OrderedDict):
         if len(effect_labels) == 1:
             return self[effect_labels[0]]
         effects = [self[k] for k in effect_labels]
+        if self.evotype.name in ('statevec', 'statevec_slow', 'stabilizer', 'stabilizer_slow'):
+            from pygsti.modelmembers.povms.sumeffect import IncoherentSumPOVMEffect
+            return IncoherentSumPOVMEffect(effects)
         if all(e.num_params == 0 for e in effects):
             from pygsti.modelmembers.povms.staticeffect import StaticPOVMEffect as _StaticPOVMEffect
             e0 = effects[0]

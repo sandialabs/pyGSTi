@@ -289,33 +289,6 @@ class ImplicitOpModel(_mdl.OpModel):
 
         return s
 
-    def _default_primitive_povm_layer_lbl(self, sslbls):
-        """
-        Gets the default POVM label.
-
-        This is often used when a circuit  is specified without an ending POVM layer.
-        Returns `None` if there is no default and one *must* be specified.
-
-        Parameters
-        ----------
-        sslbls : tuple or None
-            The state space labels being measured, and for which a default POVM is desired.
-
-        Returns
-        -------
-        Label or None
-        """
-        if len(self.primitive_povm_labels) == 1:
-            povm_name = next(iter(self.primitive_povm_labels)).name
-            if (self.state_space.num_tensor_product_blocks == 1
-                and (self.state_space.tensor_product_block_labels(0) == sslbls
-                     or sslbls == ('*',))):
-                return _Label(povm_name)  # because sslbls == all of model's sslbls
-            else:
-                return _Label(povm_name, sslbls)
-        else:
-            return None
-
     def _effect_labels_for_povm(self, povm_lbl):
         """
         Gets the effect labels corresponding to the possible outcomes of POVM label `povm_lbl`.

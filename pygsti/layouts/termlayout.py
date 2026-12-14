@@ -198,7 +198,7 @@ class TermCOPALayout(_DistributableCOPALayout):
         unique_circuits, to_unique = self._compute_unique_circuits(circuits)
         aliases = circuits.op_label_aliases if isinstance(circuits, _CircuitList) else None
         ds_circuits = _lt.apply_aliases_to_circuits(unique_circuits, aliases)
-        unique_complete_circuits = [model.complete_circuit(c) for c in unique_circuits]
+        unique_complete_circuits = model.complete_circuits(unique_circuits)
 
         #Create evenly divided groups of indices of unique_complete_circuits
         max_sub_table_size = None  # was an argument but never used; remove in future

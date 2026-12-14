@@ -173,26 +173,36 @@ def _accumulate_explicit_sslbls(obj) -> set:
     return ret
 
 
-def _op_seq_str_suffix(line_labels, occurrence_id):
-    """ The suffix (after the first "@") of a circuit's string rep"""
-    if occurrence_id is None:
-        return "" if line_labels is None or line_labels == ('*',) else \
-            "@(" + ','.join(map(str, line_labels)) + ")"
-    else:
-        return "@()@" + str(occurrence_id) if (line_labels is None or line_labels == ('*',)) \
-            else "@(" + ','.join(map(str, line_labels)) + ")@" + str(occurrence_id)
+def _op_seq_str_suffix(seq: Sequence, line_labels: Optional[tuple], occurrence_id: Any) -> str:
+    """Include the register whenever omitting it would change the parsed circuit."""
+    if line_labels is None or (line_labels == ('*',) and not _accumulate_explicit_sslbls(seq)):
+        return "" if occurrence_id is None else "@(*)@" + str(occurrence_id)
+    suffix = "@(" + ','.join(map(str, line_labels)) + ")"
+    return suffix if occurrence_id is None else suffix + "@" + str(occurrence_id)
+
+
+def _preserve_wildcard_register(
+    text: Optional[str], seq: Sequence, line_labels: tuple, occurrence_id: Any,
+) -> Optional[str]:
+    """Repair supplied or previously cached strings that omit an explicit wildcard register."""
+    if text is None or line_labels != ('*',):
+        return text
+    layers, separator, suffix = text.partition('@')
+    if not separator or suffix.startswith('()@'):
+        return layers + _op_seq_str_suffix(seq, line_labels, occurrence_id)
+    return text
 
 
 def _op_seq_to_str(seq, line_labels, occurrence_id, compilable_layer_indices):
     """ Used for creating default string representations. """
     if len(seq) == 0:  # special case of empty operation sequence (for speed)
-        return "{}" + _op_seq_str_suffix(line_labels, occurrence_id)
+        return "{}" + _op_seq_str_suffix(seq, line_labels, occurrence_id)
 
     def process_lists(el): return el if not isinstance(el, list) else \
         ('[%s]' % ''.join(map(str, el)) if (len(el) != 1) else str(el[0]))
 
     if len(compilable_layer_indices) == 0:
-        return ''.join(map(str, map(process_lists, seq))) + _op_seq_str_suffix(line_labels, occurrence_id)
+        return ''.join(map(str, map(process_lists, seq))) + _op_seq_str_suffix(seq, line_labels, occurrence_id)
     else:
         processed_seq = list(map(process_lists, seq))
         compilable_set = set(compilable_layer_indices)
@@ -209,7 +219,7 @@ def _op_seq_to_str(seq, line_labels, occurrence_id, compilable_layer_indices):
 
         str_processed = [(str(layer_el) + marker) if (i in marked_set) else str(layer_el)
                          for i, layer_el in enumerate(processed_seq)]
-        return ''.join(str_processed) + _op_seq_str_suffix(line_labels, occurrence_id)
+        return ''.join(str_processed) + _op_seq_str_suffix(seq, line_labels, occurrence_id)
 
 
 def _sort_layer_labels(label_list: list[ConcreteLabel]) -> tuple[_Label]:
@@ -611,7 +621,7 @@ class Circuit(object):
         if self._static:
             self._hashable_tup = self.tup #if static precompute and cache the hashable circuit tuple.
             self._hash = hash(self._hashable_tup)
-            self._str = stringrep
+            self._str = _preserve_wildcard_register(stringrep, labels, self._line_labels, occurrence)
         else:
             self._hashable_tup = None
             self._hash = None
@@ -656,6 +666,8 @@ class Circuit(object):
     def __setstate__(self, state_dict):
         for k, v in state_dict.items():
             self.__dict__[k] = v
+        self._str = _preserve_wildcard_register(
+            getattr(self, '_str', None), self._labels, self._line_labels, getattr(self, '_occurrence_id', None))
         if self.__dict__['_static']:
             #reinitialize the hash
             if self.__dict__.get('_hashable_tup', None) is not None:
@@ -900,7 +912,7 @@ class Circuit(object):
                                   " %s which is != this circuit's indices (%s).") %
                                  (value, str(chk_compilable_inds), str(self._compilable_layer_indices_tup)))
 
-        self._str = value
+        self._str = _preserve_wildcard_register(value, self._labels, self._line_labels, self._occurrence_id)
 
     def __hash__(self):
         if not self._static:
@@ -929,7 +941,7 @@ class Circuit(object):
             # our layers all shift right by len(x), so our compilable indices shift with them
             lenx = len(x)
             shifted = tuple(i + lenx for i in self._compilable_layer_indices_tup)
-            return Circuit._fastinit(x + self.layertup, self._line_labels, editable=False,
+            return Circuit._fastinit(tuple(x) + self.layertup, self._merge_line_labels(x), editable=False,
                                      compilable_layer_indices_tup=shifted)
         return x.__add__(self)
 
@@ -953,12 +965,9 @@ class Circuit(object):
 
         if not isinstance(x, Circuit):
             assert(all([isinstance(l, _Label) for l in x])), "Only Circuits and Label-tuples can be added to Circuits!"
-            new_line_labels = set(sum([l.sslbls for l in x if l.sslbls is not None],
-                                      self._line_labels)) #trick for concatenating multiple tuples
-            #new_line_labels.update(self._line_labels)
-            new_line_labels = sorted(new_line_labels)
+            new_line_labels = self._merge_line_labels(x)
             # x's layers are appended after ours, so our indices keep their positions
-            return Circuit._fastinit(self.layertup + x, new_line_labels, editable=False,
+            return Circuit._fastinit(self.layertup + tuple(x), new_line_labels, editable=False,
                                      compilable_layer_indices_tup=self._compilable_layer_indices_tup)
 
         #Add special line label handling to deal with the special global idle circuits (which have no line labels
@@ -969,28 +978,44 @@ class Circuit(object):
         gbl_idle_x= all([lbl == _Label(()) for lbl in layertup_x])
         gbl_idle_self= all([lbl == _Label(()) for lbl in self.layertup])
 
-        if not (gbl_idle_x or gbl_idle_self):
-            combined_labels = {x._line_labels, self._line_labels}
-        elif not gbl_idle_x and gbl_idle_self:
-            combined_labels = {x._line_labels}
-        elif gbl_idle_x and not gbl_idle_self:
-            combined_labels = {self._line_labels}
-        else: #both are all global idles so it doesn't matter which we take.
-            combined_labels = {self._line_labels}
-
-        #check that the line labels are compatible between circuits.
-        #i.e. raise error if adding circuit with * line label to one with
-        #standard line labels.
-        if ('*',) in combined_labels and len(combined_labels) > 1:
-            # raise the error
-            msg = f"Adding circuits with incompatible line labels: {combined_labels}."  \
-                    +" The problem is that one of these labels uses the placeholder value of '*', while the other label does not."\
-                    +" The placeholder value arises when when a Circuit is initialized without specifying the line labels,"\
-                    +" either explicitly by setting the line_labels or by num_lines kwarg, or implicitly from specifying"\
-                    +" layer labels with non-None state-space labels. Circuits with '*' line labels can be used, but"\
-                    +" only in conjunction with other circuits with '*' line labels (and vice-versa for circuits with"\
-                    +" standard line labels)."
-            raise ValueError(msg)
+        combined_labels = (self._line_labels, x._line_labels)
+        if self._line_labels == x._line_labels:
+            new_line_labels = self._line_labels
+        elif ('*',) in combined_labels:
+            if gbl_idle_x:
+                new_line_labels = self._line_labels
+            elif gbl_idle_self:
+                new_line_labels = x._line_labels
+            else:
+                # raise the error
+                msg = f"Adding circuits with incompatible line labels: {combined_labels}."  \
+                        +" The problem is that one of these labels uses the placeholder value of '*', while the other label does not."\
+                        +" The placeholder value arises when when a Circuit is initialized without specifying the line labels,"\
+                        +" either explicitly by setting the line_labels or by num_lines kwarg, or implicitly from specifying"\
+                        +" layer labels with non-None state-space labels. Circuits with '*' line labels can be used, but"\
+                        +" only in conjunction with other circuits with '*' line labels (and vice-versa for circuits with"\
+                        +" standard line labels)."
+                raise ValueError(msg)
+        else:
+            # If one register contains the other's labels, keep the containing register's order
+            # (with left winning on equal label sets in different orders); otherwise inherit the
+            # non-idle register or take the sorted union (falling back to first-seen for mixed types).
+            self_set = set(self._line_labels)
+            x_set = set(x._line_labels)
+            if x_set <= self_set:
+                new_line_labels = self._line_labels
+            elif self_set <= x_set:
+                new_line_labels = x._line_labels
+            elif gbl_idle_x:
+                new_line_labels = self._line_labels
+            elif gbl_idle_self:
+                new_line_labels = x._line_labels
+            else:
+                ordered_union = tuple(dict.fromkeys(self._line_labels + x._line_labels))
+                try:
+                    new_line_labels = tuple(sorted(ordered_union))
+                except TypeError:
+                    new_line_labels = ordered_union
 
         # compilability is a per-layer property, and concatenation doesn't invalidate it:
         # keep both operands' indices, shifting x's past our layers (#758)
@@ -1014,24 +1039,19 @@ class Circuit(object):
                 s = (mystr + xstr) if xstr != "{}" else mystr
             else: s = xstr
 
-        #try to return the line labels as the contents of combined labels in
-        #sorted order. If there is a TypeError raised this is probably because
-        #we're mixing integer and string labels, in which case we'll just return
-        #the new labels in whatever arbitrary order is obtained by casting a set to
-        #a tuple.
-        #unpack all of the different sets of labels and make sure there are no duplicates
-        combined_labels_unpacked = {el for tup in combined_labels for el in tup}
-        try:
-            new_line_labels = tuple(sorted(combined_labels_unpacked))
-        except TypeError:
-            new_line_labels = tuple(combined_labels_unpacked)
-
+        layers = self.layertup + x.layertup
         if s is not None:
-            s += _op_seq_str_suffix(new_line_labels, occurrence_id=None)  # don't maintain occurrence_id
+            s += _op_seq_str_suffix(layers, new_line_labels, occurrence_id=None)
 
-        return Circuit._fastinit(self.layertup + x.layertup, new_line_labels, editable=False, name='',
+        return Circuit._fastinit(layers, new_line_labels, editable=False, name='',
                                  stringrep=s, occurrence=None,
                                  compilable_layer_indices_tup=new_compilable_indices)
+
+    def _merge_line_labels(self, labels: Sequence[_Label]) -> tuple:
+        extra_sslbls = [q for l in labels if l.sslbls is not None for q in l.sslbls]
+        if not extra_sslbls or self._line_labels == ('*',):
+            return self._line_labels
+        return tuple(dict.fromkeys(self._line_labels + tuple(extra_sslbls)))
 
     def sandwich(self, x, y) -> Circuit:
         """
@@ -1054,9 +1074,7 @@ class Circuit(object):
         assert(isinstance(x, tuple) and isinstance(y, tuple)), 'Only tuples of labels are currently supported by `sandwich` method.'
         combined_sandwich_labels = x + y
         assert(all([isinstance(l, _Label) for l in combined_sandwich_labels])), "Only Circuits and Label-tuples can be added to Circuits!"
-        new_line_labels = set(sum([l.sslbls for l in combined_sandwich_labels if l.sslbls is not None],
-                                  self._line_labels)) #trick for concatenating multiple tuples
-        new_line_labels = tuple(sorted(new_line_labels))
+        new_line_labels = self._merge_line_labels(combined_sandwich_labels)
         return Circuit._fastinit(x + self.layertup + y, new_line_labels, editable=False)
 
     def repeat(self, ntimes: int, expand: Union[Literal["default"], bool]="default") -> Circuit:

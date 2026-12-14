@@ -60,6 +60,11 @@ class ComposedPOVM(_POVM, _Torchable):
         `errormap`.
     """
 
+    base_povm: _POVM
+    error_map: _LinearOperator
+    errormap: _LinearOperator
+    _matrix_basis: Optional[_BasisLike]
+
     def __init__(self,
             errormap : _LinearOperator, povm: Optional[_POVM]=None, mx_basis: Optional[_BasisLike]=None
         ):
@@ -80,7 +85,7 @@ class ComposedPOVM(_POVM, _Torchable):
         assert(povm.num_params == 0), \
             "Given `povm` must be static (have 0 parameters)!"
         
-        self.base_povm : _POVM = povm
+        self.base_povm = povm
 
         # `matrix_basis` is constructed lazily (see the property below): casting a basis to
         # the full state space overflows for very large (e.g. 100-qubit) error maps, and the
@@ -214,6 +219,9 @@ class ComposedPOVM(_POVM, _Torchable):
         """
         if len(effect_labels) == 1:
             return self[effect_labels[0]]
+        if self.evotype.name in ('statevec', 'statevec_slow', 'stabilizer', 'stabilizer_slow'):
+            # A sum of projectors cannot be the rank-one input of a composed effect rep.
+            return super().summed_effect(effect_labels)
         base_eff = self.base_povm.summed_effect(effect_labels)
         err_parent = self.error_map.parent
         if err_parent is not None and self.error_map.gpindices_are_allocated(err_parent):

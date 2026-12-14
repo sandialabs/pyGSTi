@@ -612,7 +612,7 @@ class ForwardSimulator(_NicelySerializable):
         return self._bulk_fill_probs_block(array_to_fill, layout)
 
     def _bulk_fill_probs_block(self, array_to_fill, layout):
-        for element_indices, circuit, outcomes in layout.iter_unique_circuits():
+        for element_indices, circuit, outcomes in layout.iter_unique_complete_circuits():
             self._compute_circuit_outcome_probabilities(array_to_fill[element_indices], circuit,
                                                         outcomes, layout.resource_alloc(), time=None)
 
@@ -621,7 +621,7 @@ class ForwardSimulator(_NicelySerializable):
         return self._bulk_fill_probs_block_at_times(array_to_fill, layout, times)
 
     def _bulk_fill_probs_block_at_times(self, array_to_fill, layout, times):
-        for (element_indices, circuit, outcomes), time in zip(layout.iter_unique_circuits(), times):
+        for (element_indices, circuit, outcomes), time in zip(layout.iter_unique_complete_circuits(), times):
             self._compute_circuit_outcome_probabilities(array_to_fill[element_indices], circuit,
                                                         outcomes, layout.resource_alloc(), time)
 
@@ -666,7 +666,7 @@ class ForwardSimulator(_NicelySerializable):
         #If _compute_circuit_outcome_probability_derivatives is implemented, use it!
         resource_alloc = layout.resource_alloc()
         try:
-            for element_indices, circuit, outcomes in layout.iter_unique_circuits():
+            for element_indices, circuit, outcomes in layout.iter_unique_complete_circuits():
                 self._compute_circuit_outcome_probability_derivatives(
                     array_to_fill[element_indices, dest_param_slice], circuit, outcomes, param_slice, resource_alloc)
             return

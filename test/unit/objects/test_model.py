@@ -820,33 +820,84 @@ class ModelEquivalenceTester(BaseCase):
         self.check_model(mdl_cloud)
 
 class DefaultPOVMOnSubsetOfLinesTester(BaseCase):
-    # Issue #721: a circuit on a strict subset of a model's lines had no default
-    # POVM, even when the model has a single POVM that applies to it.
+    # Issues #721 and #998: a circuit on a strict subset of a model's lines infers
+    # its POVM targets from line_labels (Mdefault:<line_labels>), yielding marginal
+    # outcomes and emitting BitstringConventionWarning; complete_circuits writes
+    # explicit targets so completed circuits do not re-warn.
 
     def setUp(self):
         from pygsti.modelpacks import smq2Q_XYICNOT
         self.model = smq2Q_XYICNOT.target_model()
         self.circuit = Circuit([("Gypi2", 0), ("Gxpi2", 0)], line_labels=(0,))
 
-    def test_probabilities_match_explicit_povm(self):
-        explicit = Circuit([("Gypi2", 0), ("Gxpi2", 0), "Mdefault"], line_labels=(0,))
-        probs = self.model.probabilities(self.circuit)
-        expected = self.model.probabilities(explicit)
-        self.assertEqual(set(probs.keys()), set(expected.keys()))
-        for outcome, p in expected.items():
-            self.assertAlmostEqual(probs[outcome], p)
+    def test_probabilities_match_explicit_povm_and_marginalize(self):
+        import warnings
+        from pygsti.tools.exceptions import BitstringConventionWarning
 
-    def test_complete_and_split_use_the_single_povm(self):
-        completed = self.model.complete_circuits([self.circuit])[0]
-        self.assertEqual(completed[-1], "Mdefault")
-        _, _, povm_lbl = self.model.split_circuits([self.circuit])[0]
-        self.assertEqual(povm_lbl, "Mdefault")
+        explicit_bare = Circuit([("Gypi2", 0), ("Gxpi2", 0), "Mdefault"], line_labels=(0,))
+        explicit_targeted = Circuit([("Gypi2", 0), ("Gxpi2", 0), ("Mdefault", 0)], line_labels=(0,))
+        full_width = Circuit([("Gypi2", 0), ("Gxpi2", 0), ("Mdefault", 0, 1)], line_labels=(0, 1))
+
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            probs = self.model.probabilities(self.circuit)
+        self.assertEqual([x.category for x in w if issubclass(x.category, BitstringConventionWarning)],
+                         [BitstringConventionWarning])
+        self.assertEqual(set(probs.keys()), {('0',), ('1',)})
+
+        with warnings.catch_warnings(record=True) as w_bare:
+            warnings.simplefilter("always")
+            p_bare = self.model.probabilities(explicit_bare)
+        self.assertEqual([x.category for x in w_bare if issubclass(x.category, BitstringConventionWarning)],
+                         [BitstringConventionWarning])
+
+        with warnings.catch_warnings(record=True) as w_exp:
+            warnings.simplefilter("always")
+            p_targeted = self.model.probabilities(explicit_targeted)
+            p_full = self.model.probabilities(full_width)
+        self.assertEqual([x for x in w_exp if issubclass(x.category, BitstringConventionWarning)], [])
+
+        for expected in (p_bare, p_targeted):
+            self.assertEqual(set(probs.keys()), set(expected.keys()))
+            for outcome, p in expected.items():
+                self.assertAlmostEqual(probs[outcome], p)
+        self.assertAlmostEqual(probs[('0',)], p_full[('00',)] + p_full[('01',)])
+        self.assertAlmostEqual(probs[('1',)], p_full[('10',)] + p_full[('11',)])
+
+    def test_complete_and_split_write_explicit_targets_and_do_not_rewarn(self):
+        import warnings
+        from pygsti.baseobjs import Label
+        from pygsti.tools.exceptions import BitstringConventionWarning
+
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            completed = self.model.complete_circuits([self.circuit])[0]
+        self.assertEqual([x.category for x in w if issubclass(x.category, BitstringConventionWarning)],
+                         [BitstringConventionWarning])
+        self.assertEqual(completed[-1], Label("Mdefault", (0,)))
+
+        with warnings.catch_warnings(record=True) as w2:
+            warnings.simplefilter("always")
+            recompleted = self.model.complete_circuits([completed])[0]
+            _, _, povm_lbl_comp = self.model.split_circuits([completed])[0]
+        self.assertEqual([x for x in w2 if issubclass(x.category, BitstringConventionWarning)], [])
+        self.assertEqual(recompleted, completed)
+        self.assertEqual(povm_lbl_comp, Label("Mdefault", (0,)))
+
+        with warnings.catch_warnings(record=True) as w3:
+            warnings.simplefilter("always")
+            _, _, povm_lbl = self.model.split_circuits([self.circuit])[0]
+        self.assertEqual([x.category for x in w3 if issubclass(x.category, BitstringConventionWarning)],
+                         [BitstringConventionWarning])
+        self.assertEqual(povm_lbl, Label("Mdefault", (0,)))
 
     def test_no_default_for_lines_outside_the_model(self):
         self.assertIsNone(self.model._default_primitive_povm_layer_lbl((2,)))
         self.assertIsNone(self.model._default_primitive_povm_layer_lbl((0, 2)))
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, r"not in model state space"):
             self.model.complete_circuits([Circuit([], line_labels=(2,))])
+        with self.assertRaisesRegex(ValueError, r"not in model state space"):
+            self.model.split_circuits([Circuit([], line_labels=(0, 2))])
 
     def test_split_preserves_a_named_povm_and_its_target_order(self):
         self.model.povms['Mreadout'] = self.model.povms['Mdefault'].copy()
@@ -859,11 +910,31 @@ class DefaultPOVMOnSubsetOfLinesTester(BaseCase):
                 self.assertEqual(povm, circuit[-1])
 
     def test_no_default_with_several_povms(self):
+        import warnings
+        from pygsti.baseobjs import Label
+        from pygsti.tools.exceptions import BitstringConventionWarning
+
         self.model.povms["M2"] = self.model.povms["Mdefault"].copy()
         unknown = Circuit("Gxpi2:0Munknown:0@(0)")
         for split_prep in (False, True):
-            with self.assertRaisesRegex(ValueError, "Cannot resolve POVM"):
+            with self.assertRaisesRegex(ValueError, r"multiple POVMs"):
                 self.model.split_circuit(unknown, split_prep=split_prep)
         self.assertIsNone(self.model._default_primitive_povm_layer_lbl((0,)))
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, r"multiple POVMs.*Mdefault.*M2"):
             self.model.complete_circuits([self.circuit])
+
+        # Written targetless non-default POVM still infers targets from line_labels
+        bare_m2_perm = Circuit([("Gxpi2", 0), "M2"], line_labels=(1, 0))
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            comp = self.model.complete_circuit(bare_m2_perm)
+        self.assertEqual(comp[-1], Label("M2", (1, 0)))
+        self.assertEqual([x.category for x in w if issubclass(x.category, BitstringConventionWarning)],
+                         [BitstringConventionWarning])
+
+        bare_m2_exact = Circuit([("Gxpi2", 0), "M2"], line_labels=(0, 1))
+        with warnings.catch_warnings(record=True) as w_exact:
+            warnings.simplefilter("always")
+            comp_exact = self.model.complete_circuit(bare_m2_exact)
+        self.assertEqual(comp_exact[-1], Label("M2", (0, 1)))
+        self.assertEqual([x for x in w_exact if issubclass(x.category, BitstringConventionWarning)], [])

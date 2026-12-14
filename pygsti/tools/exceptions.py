@@ -245,3 +245,14 @@ class StaticTLSWarning(UserWarning):
     dependency at import time.
     """
     pass
+
+
+class BitstringConventionWarning(UserWarning):
+    """
+    Inform the user that a circuit's POVM target order was inferred from its
+    ``line_labels`` and differs from the model's exact state-space order
+    (either a permutation or a strict subset). Writing an explicit POVM with
+    targets (e.g. ``Mdefault:0`` or ``Mdefault:1:0``) specifies the intended
+    outcome bitstring convention unambiguously and silences this warning.
+    """
+    pass

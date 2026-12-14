@@ -2,6 +2,8 @@
 across ExplicitOpModel, LocalNoiseModel, and CloudNoiseModel.
 """
 import itertools
+from typing import Callable, TypeVar
+import warnings
 import numpy as np
 
 from pygsti.baseobjs import Label
@@ -22,6 +24,8 @@ from pygsti.models import (
 from pygsti.processors import QubitProcessorSpec
 
 from ..util import BaseCase
+
+_T = TypeVar('_T')
 
 
 class TargetedPOVMResolutionTester(BaseCase):
@@ -429,3 +433,421 @@ class TargetedPOVMResolutionTester(BaseCase):
                 p_vec = probs_t.detach().cpu().numpy()
                 J_vec = np.vstack([d_mx[c][k] for c in circuits for k in p_mx[c]])
                 np.testing.assert_allclose(grad_from_bwd, 2.0 * (p_vec @ J_vec), atol=1e-6, rtol=1e-5)
+
+
+class LineLabelsPOVMInferenceTester(BaseCase):
+    """Tests for unified line_labels POVM target inference, BitstringConventionWarning, and errors."""
+
+    def _catch_bitstring_warnings(self, fn: Callable[[], _T]) -> tuple[_T, list[warnings.WarningMessage]]:
+        from pygsti.tools.exceptions import BitstringConventionWarning
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = fn()
+        bw = [w for w in caught if issubclass(w.category, BitstringConventionWarning)]
+        return result, bw
+
+    def test_inferred_targets_agree_across_model_families_for_permutations_and_subsets(self):
+        pspec = QubitProcessorSpec(3, ['Gxpi2', 'Gypi2', 'Gcnot'], geometry='line', qubit_labels=(0, 1, 2))
+        lnm = create_crosstalk_free_model(pspec)
+        cnm = create_cloud_crosstalk_model(pspec)
+        exp = create_explicit_model(pspec)
+
+        base = [('Gxpi2', 0), ('Gxpi2', 0), ('Gypi2', 2)]
+        cases = [
+            # Exact model order: no warning
+            (Circuit(base, line_labels=(0, 1, 2)), Label('Mdefault', (0, 1, 2)), False),
+            (Circuit(base + ['Mdefault'], line_labels=(0, 1, 2)), Label('Mdefault', (0, 1, 2)), False),
+            # Placeholder ('*,): full register in model order, no warning
+            (Circuit([], line_labels=('*',)), Label('Mdefault', (0, 1, 2)), False),
+            (Circuit(['Mdefault'], line_labels=('*',)), Label('Mdefault', (0, 1, 2)), False),
+            # Permutations: warn
+            (Circuit(base, line_labels=(2, 1, 0)), Label('Mdefault', (2, 1, 0)), True),
+            (Circuit(base + ['Mdefault'], line_labels=(1, 0, 2)), Label('Mdefault', (1, 0, 2)), True),
+            # Subsets (both model-order and permuted): warn
+            (Circuit([('Gxpi2', 0), ('Gxpi2', 0)], line_labels=(0,)), Label('Mdefault', (0,)), True),
+            (Circuit(base, line_labels=(0, 2)), Label('Mdefault', (0, 2)), True),
+            (Circuit(base + ['Mdefault'], line_labels=(2, 0)), Label('Mdefault', (2, 0)), True),
+            # Explicit targeted POVM: ignores line_labels, never warns
+            (Circuit(base + [('Mdefault', 2, 0)], line_labels=(0, 1, 2)), Label('Mdefault', (2, 0)), False),
+            (Circuit(base + [('Mdefault', 0)], line_labels=(2, 1, 0)), Label('Mdefault', (0,)), False),
+        ]
+
+        for c, expected_povm, should_warn in cases:
+            with self.subTest(circuit=c.str):
+                probs = {}
+                for name, mdl in (('exp', exp), ('lnm', lnm), ('cnm', cnm)):
+                    comp, w_comp = self._catch_bitstring_warnings(lambda m=mdl: m.complete_circuit(c))
+                    self.assertEqual(comp[-1], expected_povm)
+                    self.assertEqual(len(w_comp), 1 if should_warn else 0)
+                    # Completed circuit does not re-warn
+                    _, w_recomp = self._catch_bitstring_warnings(lambda m=mdl, cc=comp: m.complete_circuit(cc))
+                    self.assertEqual(len(w_recomp), 0)
+                    p, w_prob = self._catch_bitstring_warnings(lambda m=mdl: m.probabilities(c))
+                    self.assertEqual(len(w_prob), 1 if should_warn else 0)
+                    probs[name] = p
+
+                for other in ('lnm', 'cnm'):
+                    self.assertEqual(set(probs['exp'].keys()), set(probs[other].keys()))
+                    for k in probs['exp']:
+                        self.assertAlmostEqual(probs['exp'][k], probs[other][k], places=12)
+
+    def test_string_qubit_labels_auto_sorted_line_labels_warn_and_agree(self):
+        pspec = QubitProcessorSpec(2, ['Gxpi2', 'Gypi2'], geometry='line', qubit_labels=('Qd', 'Qa'))
+        lnm = create_crosstalk_free_model(pspec)
+        exp = create_explicit_model(pspec)
+
+        # Auto-inferred line_labels are ('Qa', 'Qd'), differing from model order ('Qd', 'Qa')
+        c = Circuit([('Gxpi2', 'Qd'), ('Gxpi2', 'Qd'), ('Gypi2', 'Qa')])
+        self.assertEqual(c.line_labels, ('Qa', 'Qd'))
+
+        p_exp, w_exp = self._catch_bitstring_warnings(lambda: exp.probabilities(c))
+        p_lnm, w_lnm = self._catch_bitstring_warnings(lambda: lnm.probabilities(c))
+        self.assertEqual(len(w_exp), 1)
+        self.assertEqual(len(w_lnm), 1)
+        self.assertAlmostEqual(p_exp[('01',)], 0.5, places=12)
+        self.assertAlmostEqual(p_exp[('11',)], 0.5, places=12)
+        for k in p_exp:
+            self.assertAlmostEqual(p_exp[k], p_lnm[k], places=12)
+
+    def test_aggregated_warning_once_per_batch_across_simulators(self):
+        from pygsti.forwardsims.torchfwdsim import TorchForwardSimulator
+
+        pspec = QubitProcessorSpec(
+            2, ['Gxpi2', 'Gypi2'], geometry='line', qubit_labels=(0, 1),
+            povm_names=['Mreadout'], nonstd_povms={'Mreadout': 'Mz'},
+        )
+        circuits = [
+            Circuit([('Gxpi2', 0)], line_labels=(0, 1)),              # exact order -> no warn
+            Circuit([('Gxpi2', 0), ('Mreadout', 1, 0)], line_labels=(0, 1)),  # explicit -> no warn
+            Circuit([('Gxpi2', 0)], line_labels=(1, 0)),              # permuted -> warn
+            Circuit([('Gypi2', 0)], line_labels=(0,)),                # subset -> warn
+            Circuit([('Gxpi2', 1), 'Mreadout'], line_labels=(1,)),    # bare written subset -> warn
+        ]
+
+        exp_mx = create_explicit_model(pspec)
+        exp_mx.sim = 'matrix'
+        exp_map = create_explicit_model(pspec)
+        exp_map.sim = 'map'
+        lnm = create_crosstalk_free_model(pspec)
+        models = [('explicit-matrix', exp_mx), ('explicit-map', exp_map), ('local-map', lnm)]
+        if TorchForwardSimulator.ENABLED:
+            exp_th = create_explicit_model(pspec, ideal_gate_type='full TP', ideal_spam_type='full TP')
+            exp_th.sim = TorchForwardSimulator(device='cpu')
+            models.append(('explicit-torch', exp_th))
+
+        for tag, mdl in models:
+            with self.subTest(model=tag):
+                comp, w_comp = self._catch_bitstring_warnings(lambda m=mdl: m.complete_circuits(circuits))
+                self.assertEqual(len(w_comp), 1)
+                msg = str(w_comp[0].message)
+                self.assertIn("3 circuits", msg)
+                self.assertIn("Mreadout:1:0", msg)
+
+                # Running bulk_probs on uncompleted batch emits exactly 1 aggregated warning
+                _, w_bulk = self._catch_bitstring_warnings(lambda m=mdl: m.sim.bulk_probs(circuits))
+                self.assertEqual(len(w_bulk), 1)
+                self.assertIn("3 circuits", str(w_bulk[0].message))
+
+                # Running bulk_probs on completed batch emits 0 warnings
+                _, w_done = self._catch_bitstring_warnings(lambda m=mdl, cc=comp: m.sim.bulk_probs(cc))
+                self.assertEqual(len(w_done), 0)
+
+    def test_informative_errors_for_invalid_targets_and_multiple_povms(self):
+        pspec = QubitProcessorSpec(
+            2, ['Gxpi2'], geometry='line', qubit_labels=(0, 1),
+            povm_names=['Mdefault', 'Mreadout'],
+            nonstd_povms={'Mreadout': 'Mz'},
+        )
+        exp_single = create_explicit_model(
+            QubitProcessorSpec(2, ['Gxpi2'], geometry='line', qubit_labels=(0, 1))
+        )
+        lnm_single = create_crosstalk_free_model(
+            QubitProcessorSpec(2, ['Gxpi2'], geometry='line', qubit_labels=(0, 1))
+        )
+        exp_multi = create_explicit_model(pspec)
+        lnm_multi = create_crosstalk_free_model(pspec)
+
+        for mdl in (exp_single, lnm_single):
+            with self.assertRaisesRegex(ValueError, r"not in model state space"):
+                mdl.complete_circuit(Circuit([], line_labels=(2,)))
+            with self.assertRaisesRegex(ValueError, r"not in model state space"):
+                mdl.complete_circuit(Circuit(['Mdefault'], line_labels=(0, 2)))
+            with self.assertRaisesRegex(ValueError, r"not in model state space"):
+                mdl.complete_circuit(Circuit([('Mdefault', 2)], line_labels=(0, 1, 2)))
+            with self.assertRaisesRegex(ValueError, r"duplicate labels"):
+                mdl.complete_circuit(Circuit([('Mdefault', 0, 0)], line_labels=(0, 1)))
+            with self.assertRaisesRegex(ValueError, r"empty"):
+                mdl.complete_circuit(Circuit([], line_labels=()))
+            with self.assertRaisesRegex(ValueError, r"not a POVM of this model"):
+                mdl.complete_circuit(Circuit([('Gxpi2', 0)], line_labels=(0, 1)), povm_lbl_to_append='Munknown')
+
+        for mdl in (exp_multi, lnm_multi):
+            with self.assertRaisesRegex(ValueError, r"multiple POVMs.*Mdefault.*Mreadout"):
+                mdl.complete_circuit(Circuit([('Gxpi2', 0)], line_labels=(0, 1)))
+            # Bare written non-default POVM works and warns on permutation/subset
+            comp, w = self._catch_bitstring_warnings(
+                lambda m=mdl: m.complete_circuit(Circuit([('Gxpi2', 0), 'Mreadout'], line_labels=(1, 0)))
+            )
+            self.assertEqual(comp[-1], Label('Mreadout', (1, 0)))
+            self.assertEqual(len(w), 1)
+            # Explicit targeted non-default POVM works with no warning
+            comp2, w2 = self._catch_bitstring_warnings(
+                lambda m=mdl: m.complete_circuit(Circuit([('Gxpi2', 0), ('Mreadout', 1, 0)], line_labels=(0, 1)))
+            )
+            self.assertEqual(comp2[-1], Label('Mreadout', (1, 0)))
+            self.assertEqual(len(w2), 0)
+
+    def test_circuit_sandwich_preserves_wildcard_and_line_order(self):
+        c_star = Circuit("Gxpi2:1@(*)")
+        s_star = c_star.sandwich((Label('rho0'),), (Label('Mdefault', (0,)),))
+        self.assertEqual(s_star.line_labels, ('*',))
+        self.assertEqual(s_star[-1], Label('Mdefault', (0,)))
+        a_star = c_star + (Label('Mdefault', (0,)),)
+        self.assertEqual(a_star.line_labels, ('*',))
+        self.assertEqual(a_star[-1], Label('Mdefault', (0,)))
+
+        c_perm = Circuit([('Gxpi2', 0)], line_labels=(1, 0))
+        s_perm = c_perm.sandwich((Label('rho0'),), (Label('Mdefault', (1, 0)),))
+        self.assertEqual(s_perm.line_labels, (1, 0))
+        a_perm = c_perm + (Label('Mdefault', (1, 0)),)
+        self.assertEqual(a_perm.line_labels, (1, 0))
+
+        c_mixed = Circuit([('Gxpi2', 'a')], line_labels=('a', 0))
+        s_mixed = c_mixed.sandwich((Label('rho0'),), (Label('Mdefault', (0,)),))
+        self.assertEqual(s_mixed.line_labels, ('a', 0))
+        a_mixed = c_mixed + (Label('Mdefault', (0,)),)
+        self.assertEqual(a_mixed.line_labels, ('a', 0))
+
+    def test_instruments_on_wildcard_circuits_regression(self):
+        from pygsti.modelpacks import smq1Q_XYI
+        from pygsti.modelpacks.legacy import std1Q_XYI
+        from pygsti.modelmembers import instruments
+
+        ref = std1Q_XYI.target_model()
+        E0 = ref.povms['Mdefault']['0'].to_dense()
+        E1 = ref.povms['Mdefault']['1'].to_dense()
+        rho0 = ref.preps['rho0'].to_dense()
+        iz_inst = instruments.Instrument({'0': np.outer(rho0, E0), '1': np.outer(rho0, E1)})
+
+        for sim in ('matrix', 'map'):
+            with self.subTest(model='std1Q_XYI', sim=sim):
+                mdl = std1Q_XYI.target_model()
+                mdl.instruments['Iz'] = iz_inst.copy()
+                mdl.sim = sim
+                c = Circuit('GxIzGx')
+                probs, w = self._catch_bitstring_warnings(lambda m=mdl, ckt=c: m.probabilities(ckt))
+                self.assertEqual(len(w), 0)
+                self.assertAlmostEqual(sum(probs.values()), 1.0, places=10)
+
+            with self.subTest(model='smq1Q_XYI', sim=sim):
+                mdl = smq1Q_XYI.target_model()
+                mdl.instruments['Iz'] = iz_inst.copy()
+                mdl.sim = sim
+                c = Circuit('Gxpi2:0IzGxpi2:0@(*)')
+                probs, w = self._catch_bitstring_warnings(lambda m=mdl, ckt=c: m.probabilities(ckt))
+                self.assertEqual(len(w), 0)
+                self.assertAlmostEqual(sum(probs.values()), 1.0, places=10)
+
+    def test_aggregated_warning_across_objectives_simple_sims_and_caches(self):
+        import pygsti.tools as tools
+        from pygsti.data import simulate_data
+        from pygsti.forwardsims.mapforwardsim import SimpleMapForwardSimulator
+        from pygsti.forwardsims.matrixforwardsim import SimpleMatrixForwardSimulator
+        from pygsti.objectivefns.objectivefns import Chi2Function
+
+        pspec = QubitProcessorSpec(2, ['Gxpi2', 'Gypi2'], geometry='line', qubit_labels=(0, 1))
+        circuits = [
+            Circuit([('Gxpi2', 0)], line_labels=(1, 0)),
+            Circuit([('Gypi2', 0)], line_labels=(1, 0)),
+        ]
+
+        ref_mdl = create_explicit_model(pspec)
+        ds, w_sim = self._catch_bitstring_warnings(
+            lambda: simulate_data(ref_mdl, circuits, num_samples=100, sample_error='none')
+        )
+        self.assertEqual(len(w_sim), 1)
+
+        for sim in ('map', 'matrix'):
+            with self.subTest(path='objectivefns', sim=sim):
+                mdl = create_explicit_model(pspec)
+                mdl.sim = sim
+                _, w_chi2 = self._catch_bitstring_warnings(
+                    lambda m=mdl: Chi2Function.create_from(m, ds, circuits)
+                )
+                self.assertEqual(len(w_chi2), 1)
+
+                _, w_logl = self._catch_bitstring_warnings(
+                    lambda m=mdl: tools.logl(m, ds, circuits)
+                )
+                self.assertEqual(len(w_logl), 1)
+
+                _, w_2dl = self._catch_bitstring_warnings(
+                    lambda m=mdl: tools.two_delta_logl(m, ds, circuits)
+                )
+                self.assertEqual(len(w_2dl), 1)
+
+                # Partial completed_circuit_cache should still aggregate misses into one warning
+                comp0, _ = self._catch_bitstring_warnings(lambda m=mdl: m.complete_circuit(circuits[0]))
+                cache = {'completed_circuits': {circuits[0]: comp0}, 'split_circuits': {}}
+                _, w_cache = self._catch_bitstring_warnings(
+                    lambda m=mdl, c=cache: m.sim.create_layout(circuits, ds, layout_creation_circuit_cache=c)
+                )
+                self.assertEqual(len(w_cache), 1)
+
+        for tag, sim_cls in (('simple-map', SimpleMapForwardSimulator), ('simple-matrix', SimpleMatrixForwardSimulator)):
+            with self.subTest(path=tag):
+                mdl = create_explicit_model(pspec)
+                mdl.sim = sim_cls()
+                _, w_bp = self._catch_bitstring_warnings(lambda m=mdl: m.sim.bulk_probs(circuits))
+                self.assertEqual(len(w_bp), 1)
+
+    def test_warning_stacklevel_points_to_caller(self):
+        pspec = QubitProcessorSpec(2, ['Gxpi2'], geometry='line', qubit_labels=(0, 1))
+        mdl = create_explicit_model(pspec)
+        c = Circuit([('Gxpi2', 0)], line_labels=(1, 0))
+
+        for fn in (
+            lambda: mdl.complete_circuit(c),
+            lambda: mdl.split_circuit(c),
+            lambda: mdl.probabilities(c),
+            lambda: mdl.sim.bulk_probs([c]),
+        ):
+            _, w = self._catch_bitstring_warnings(fn)
+            self.assertEqual(len(w), 1)
+            self.assertEqual(w[0].filename, __file__)
+
+    def test_non_bitstring_povm_raises_informative_value_error(self):
+        import warnings
+        from pygsti.modelmembers import povms
+        from pygsti.tools.exceptions import BitstringConventionWarning
+
+        pspec = QubitProcessorSpec(2, ['Gxpi2'], geometry='line', qubit_labels=(0, 1))
+        mdl = create_explicit_model(pspec)
+        base_povm = mdl.povms['Mdefault']
+        e_even = base_povm['00'].to_dense() + base_povm['11'].to_dense()
+        e_odd = base_povm['01'].to_dense() + base_povm['10'].to_dense()
+        mdl.povms['Mdefault'] = povms.UnconstrainedPOVM({'even': e_even, 'odd': e_odd}, evotype=mdl.evotype)
+
+        # Exact model order still works without warning
+        p_ok, w_ok = self._catch_bitstring_warnings(
+            lambda: mdl.probabilities(Circuit([('Gxpi2', 0)], line_labels=(0, 1)))
+        )
+        self.assertEqual(len(w_ok), 0)
+        self.assertEqual(set(p_ok.keys()), {('even',), ('odd',)})
+
+        # Subset and permutation raise informative ValueError (not bare AssertionError)
+        for ll in ((0,), (1, 0)):
+            with self.assertRaisesRegex(ValueError, r"Cannot marginalize or permute POVM effect label"):
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", BitstringConventionWarning)
+                    mdl.probabilities(Circuit([('Gxpi2', 0)], line_labels=ll))
+
+        # Same-length non-bitstring labels (e.g. E0..E3 on 2 qubits) also raise informative ValueError
+        mdl2 = create_explicit_model(pspec)
+        base2 = mdl2.povms['Mdefault']
+        mdl2.povms['Mdefault'] = povms.UnconstrainedPOVM(
+            {f'E{i}': base2[k].to_dense() for i, k in enumerate(('00', '01', '10', '11'))},
+            evotype=mdl2.evotype,
+        )
+        p_ok2, w_ok2 = self._catch_bitstring_warnings(
+            lambda: mdl2.probabilities(Circuit([('Gxpi2', 0)], line_labels=(0, 1)))
+        )
+        self.assertEqual(len(w_ok2), 0)
+        self.assertEqual(set(p_ok2.keys()), {('E0',), ('E1',), ('E2',), ('E3',)})
+        for ll in ((0,), (1, 0)):
+            with self.assertRaisesRegex(ValueError, r"Cannot marginalize or permute POVM"):
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", BitstringConventionWarning)
+                    mdl2.probabilities(Circuit([('Gxpi2', 0)], line_labels=ll))
+
+    def test_subset_circuit_against_full_width_dataset_raises_informative_error(self):
+        import warnings
+        from pygsti.data import DataSet
+        from pygsti.tools.exceptions import BitstringConventionWarning
+
+        pspec = QubitProcessorSpec(2, ['Gxpi2'], geometry='line', qubit_labels=(0, 1))
+        c_sub = Circuit([('Gxpi2', 0)], line_labels=(0,))
+        ds = DataSet(outcome_labels=['00', '01', '10', '11'])
+        ds.add_count_dict(c_sub, {'00': 50, '10': 50})
+        ds.done_adding_data()
+
+        for sim in ('map', 'matrix'):
+            mdl = create_explicit_model(pspec)
+            mdl.sim = sim
+            with self.assertRaisesRegex(ValueError, r"None of the observed outcomes.*match the effect labels"):
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", BitstringConventionWarning)
+                    mdl.sim.create_layout([c_sub], ds)
+
+    def test_multiblock_model_inference_and_targeted_povm_error(self):
+        from pygsti.baseobjs.statespace import ExplicitStateSpace
+        from pygsti.models.explicitmodel import ExplicitOpModel
+        from pygsti.modelmembers import states, povms
+
+        ss = ExplicitStateSpace([('Q0',), ('L0',)], [(2,), (1,)])
+        mdl = ExplicitOpModel(ss, basis='pp')
+        vec0 = np.zeros(mdl.dim); vec0[0] = 1.0
+        mdl.preps['rho0'] = states.FullState(vec0, evotype=mdl.evotype, state_space=ss)
+        mdl.povms['Mdefault'] = povms.UnconstrainedPOVM(
+            {'0': vec0, '1': vec0}, evotype=mdl.evotype, state_space=ss
+        )
+
+        c_ok = Circuit([], line_labels=('Q0', 'L0'))
+        comp, w = self._catch_bitstring_warnings(lambda: mdl.complete_circuit(c_ok))
+        self.assertEqual(len(w), 0)
+        self.assertEqual(comp[-1], Label('Mdefault'))
+
+        with self.assertRaisesRegex(ValueError, r"not in model state space"):
+            mdl.complete_circuit(Circuit([], line_labels=('Q9',)))
+
+        with self.assertRaisesRegex(ValueError, r"not supported on a multi-block model"):
+            mdl.complete_circuit(Circuit([('Mdefault', 'Q0')], line_labels=('Q0', 'L0')))
+
+    def test_lgst_with_targeted_povms_from_complete_and_split(self):
+        from pygsti.algorithms import run_lgst
+        from pygsti.algorithms.core import _lgst_matrix_dims
+        from pygsti.data import simulate_data
+        from pygsti.modelpacks import smq1Q_XYI
+
+        target = smq1Q_XYI.target_model()
+        prep_fids = smq1Q_XYI.prep_fiducials()
+        meas_fids = smq1Q_XYI.meas_fiducials()
+        # Include empty circuit and gate circuits
+        circuits = [p + g + m for p in prep_fids for g in ([Circuit([], line_labels=(0,))] + [Circuit([op]) for op in target.operations]) for m in meas_fids]
+        ds = simulate_data(target, circuits, num_samples=1000, sample_error='none')
+        lgst_mdl = run_lgst(ds, prep_fids, meas_fids, target)
+        self.assertEqual(set(lgst_mdl.povms.keys()), set(target.povms.keys()))
+
+        # Verify _lgst_matrix_dims aggregates warnings on multi-qubit permuted fiducials
+        pspec2 = QubitProcessorSpec(2, ['Gxpi2', 'Gypi2'], geometry='line', qubit_labels=(0, 1))
+        mdl2 = create_explicit_model(pspec2)
+        perm_fids = [
+            Circuit([('Gxpi2', 0)], line_labels=(1, 0)),
+            Circuit([('Gypi2', 0)], line_labels=(1, 0)),
+            Circuit([('Gxpi2', 1)], line_labels=(1, 0)),
+        ]
+        (_, _, povm_lbls, _), w = self._catch_bitstring_warnings(
+            lambda: _lgst_matrix_dims(mdl2, [], perm_fids)
+        )
+        self.assertEqual(len(w), 1)
+        self.assertEqual(povm_lbls, [Label('Mdefault', (1, 0))] * 3)
+
+    def test_base_model_batch_complete_and_outcomes_api(self):
+        from pygsti.models.model import Model
+        from pygsti.models.oplessmodel import OplessModel, SuccessFailModel
+
+        c0 = Circuit([], line_labels=('Q0',))
+        for abstract_mdl in (Model(('Q0',)), OplessModel(('Q0',))):
+            with self.assertRaises(NotImplementedError):
+                abstract_mdl.circuit_outcomes(c0)
+            with self.assertRaises(NotImplementedError):
+                abstract_mdl.bulk_circuit_outcomes([c0])
+
+        mdl = SuccessFailModel(('Q0',), use_cache=False)
+        circuits = [c0, Circuit([('Gx', 'Q0')], line_labels=('Q0',))]
+        self.assertEqual(mdl.complete_circuits(circuits), circuits)
+        self.assertEqual(
+            mdl.bulk_circuit_outcomes(circuits),
+            [mdl.circuit_outcomes(c) for c in circuits],
+        )
