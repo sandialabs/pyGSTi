@@ -42,8 +42,6 @@ RANK_TOL = 1e-9
 #
 # #Note: these methods assume a Model with:
 # # Gx and Gy gates on each qubit that are pi/2 rotations
-# # a prep labeled "rho0"
-# # a povm labeled "Mdefault" - so effects labeled "Mdefault_N" for N=0->2^nQubits-1
 
 
 def _onqubit(s, i_qubit):
@@ -1472,9 +1470,10 @@ def create_cloudnoise_circuits(processor_spec, max_lengths, single_q_fiducials,
     Parameters
     ----------
     processor_spec : ProcessorSpec
-        Defines the prcoessor interface (API) for which circuits are created.  This
+        Defines the processor interface (API) for which circuits are created.  This
         API includes the number of qubits and their labels, gate names, qubit geometry
-        or gate availability, etc.
+        or gate availability. The generated circuits omit explicit SPAM layers, so the
+        spec must identify a single state preparation and a single POVM.
 
     max_lengths : list
         A list of integers specifying the different maximum lengths for germ
@@ -1597,6 +1596,9 @@ def create_cloudnoise_circuits(processor_spec, max_lengths, single_q_fiducials,
     printer = _VerbosityPrinter.create_printer(verbosity, comm)
     printer.log("Creating full model")
 
+    if len(processor_spec.prep_names) != 1 or len(processor_spec.povm_names) != 1:
+        raise ValueError("Cloud-noise circuits require a single state preparation and a single POVM "
+                         f"(got {processor_spec.prep_names} and {processor_spec.povm_names}).")
     all_qubit_labels = processor_spec.qubit_labels  # generalize to 1st TPB labels (TODO)
     global_idle_lbl = processor_spec.global_idle_layer_label
 
@@ -1641,8 +1643,9 @@ def create_cloudnoise_circuits(processor_spec, max_lengths, single_q_fiducials,
     Np = model.num_params
     num_qubits = len(all_qubit_labels)
     idle_op_str = _Circuit(idle_op_str, num_lines=num_qubits)
-    prepLbl = _Lbl("rho0")
-    effectLbls = [_Lbl("Mdefault_%s" % l) for l in model._effect_labels_for_povm('Mdefault')]
+    prep_lbl = _Lbl(processor_spec.prep_names[0])
+    povm_lbl = _Lbl(processor_spec.povm_names[0])
+    effect_lbls = [_Lbl(f"{povm_lbl}_{outcome}") for outcome in model._effect_labels_for_povm(povm_lbl)]
 
     sequences = []
     selected_germs = []
@@ -1678,7 +1681,7 @@ def create_cloudnoise_circuits(processor_spec, max_lengths, single_q_fiducials,
             ampedJ, ampedJ_rank, idle_maxwt_gatename_fidpair_lists = \
                 _find_amped_polynomials_for_syntheticidle(list(range(max_idle_weight)),
                                                           idle_op_str, idle_model, single_q_fiducials,
-                                                          prepLbl, None, wrt_params=idle_params,
+                                                          wrt_params=idle_params,
                                                           algorithm=algorithm, idt_pauli_dicts=idt_pauli_dicts,
                                                           comm=comm, verbosity=printer - 1)
             #ampedJ, ampedJ_rank, idle_maxwt_gatename_fidpair_lists = None,0,[] # DEBUG GRAPH ISO
@@ -1766,7 +1769,7 @@ def create_cloudnoise_circuits(processor_spec, max_lengths, single_q_fiducials,
 
                 _, _, idle_gatename_fidpair_lists = _find_amped_polynomials_for_syntheticidle(
                     list(range(syntheticIdleWt)), idle_op_str, sidle_model,
-                    single_q_fiducials, prepLbl, None, wrt_params=idle_params,
+                    single_q_fiducials, wrt_params=idle_params,
                     algorithm=algorithm, comm=comm, verbosity=printer - 1)
                 #idle_gatename_fidpair_lists = [] # DEBUG GRAPH ISO
                 cache['Idle gatename fidpair lists'][syntheticIdleWt] = idle_gatename_fidpair_lists
@@ -2006,11 +2009,11 @@ def create_cloudnoise_circuits(processor_spec, max_lengths, single_q_fiducials,
                 printer.log("Finding amped-polys for clifford synIdle w/max-weight = %d" % maxWt, 3)
                 J, Jrank, sidle_gatename_fidpair_lists = _find_amped_polynomials_for_clifford_syntheticidle(
                     cloud_qubits, core_qubits, cache['Idle gatename fidpair lists'], syntheticIdle, maxWt, model,
-                    single_q_fiducials, prepLbl, effectLbls, J, Jrank, wrtParams, printer - 2)
+                    single_q_fiducials, prep_lbl, effect_lbls, J, Jrank, wrtParams, printer - 2)
                 #J, Jrank, sidle_gatename_fidpair_lists = None, 0, None # DEBUG GRAPH ISO
 
                 #J, Jrank, sidle_gatename_fidpair_lists = _find_amped_polynomials_for_syntheticidle(
-                #    cloud_qubits, syntheticIdle, model, single_q_fiducials, prepLbl, effectLbls, J, Jrank, wrtParams)
+                #    cloud_qubits, syntheticIdle, model, single_q_fiducials, prep_lbl, effect_lbls, J, Jrank, wrtParams)
 
                 nNewAmpedDirs = Jrank - old_Jrank  # OLD: not nec. equal to this: len(sidle_gatename_fidpair_lists)
                 if nNewAmpedDirs > 0:
@@ -2041,7 +2044,7 @@ def create_cloudnoise_circuits(processor_spec, max_lengths, single_q_fiducials,
                                         (candidate_germ.str, reps, L, effective_reps), 4)
                             gatename_fidpair_lists = _get_fidpairs_needed_to_access_amped_polynomials(
                                 cloud_qubits, core_qubits, germPower, amped_polyJ, sidle_gatename_fidpair_lists,
-                                model, single_q_fiducials, prepLbl, effectLbls, wrtParams, printer - 3)
+                                model, single_q_fiducials, prep_lbl, effect_lbls, wrtParams, printer - 3)
                             #gatename_fidpair_lists = None # DEBUG GRAPH ISO
                             printer.log("Found %d fiducial pairs" % len(gatename_fidpair_lists), 4)
 

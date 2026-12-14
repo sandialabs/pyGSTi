@@ -11,7 +11,7 @@ import numpy as _np
 
 from collections.abc import Container as _Container
 from pygsti.circuits import Circuit as _Circuit, CircuitList as _CircuitList
-from pygsti.baseobjs.label import LabelStr as _LabelStr
+from pygsti.baseobjs.label import Label as _Label
 
 from typing import Union, Literal
 
@@ -64,36 +64,32 @@ def histonested_circuitlists(
 
 def logspaced_prefix_circuits(
     c: _Circuit,
-    povms_to_keep: _Container[_LabelStr] = (_LabelStr('Mdefault'),),
-    base: Union[int, float]=2,
-    editable = False
-    ) -> list[_Circuit]:
+    povms_to_keep: Union[_Container[Union[str, _Label]], None] = None,
+    base: Union[int, float] = 2,
+    editable: bool = False
+) -> list[_Circuit]:
+    """Return successively shorter prefixes, retaining a trailing POVM on each.
 
-    if len(c) > 0 and c[-1] in povms_to_keep:
-        M = c[-1]
-        if not isinstance(M, _LabelStr):
-            M = _LabelStr(M)
-        c = c[:-1]
-        circuits = logspaced_prefix_circuits(c, tuple(), base, editable=True)
-        for c in circuits:
-            c._labels.append(M) # type: ignore
-            c.done_editing()
+    By default a final layer whose name starts with `M` is a POVM. Supply a
+    collection of names or exact labels to override this, or an empty collection
+    to prefix all layers. The POVM is excluded from the prefix length.
+    """
+    assert base > 1
+    circuits = [c.copy(editable=editable)]
+    layers = c.layertup
+    if not layers:
         return circuits
 
-    if editable and not c._static:
-        c = c.copy(editable=True) # type: ignore
-    
-    circuits = [c]
-    assert base > 1
-    next_len = int(len(c) // base)
-    while next_len > 0:
-        c = c[:next_len]
-        circuits.append(c)
-        next_len = int(len(c) // base)
-
-    if not editable:
-        for c in circuits:
-            c.done_editing()
-
+    last = layers[-1]
+    if povms_to_keep is None:
+        keep = last.name.startswith('M')
+    else:
+        keep = last in povms_to_keep or last.name in povms_to_keep
+    suffix = (last,) if keep else ()
+    length = int((len(layers) - len(suffix)) // base)
+    while length > 0:
+        prefix = _Circuit(layers[:length] + suffix, line_labels=c.line_labels,
+                          editable=editable, expand_subcircuits=False)
+        circuits.append(prefix)
+        length = int(length // base)
     return circuits
-
