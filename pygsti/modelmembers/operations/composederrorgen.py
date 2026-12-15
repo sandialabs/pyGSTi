@@ -27,16 +27,20 @@ from pygsti.baseobjs import statespace as _statespace
 from pygsti.baseobjs.basis import ExplicitBasis as _ExplicitBasis
 from pygsti.baseobjs.errorgenlabel import GlobalElementaryErrorgenLabel as _GlobalElementaryErrorgenLabel, LocalElementaryErrorgenLabel as _LocalElementaryErrorgenLabel
 from pygsti.tools import matrixtools as _mt
+from pygsti.tools import slicetools as _slct
+from pygsti.modelmembers.torchable import Torchable as _Torchable
+from pygsti.modelmembers.torchable import child_stateless_data as _child_stateless_data
 from pygsti import SpaceT
 
 from typing import TYPE_CHECKING, Union, Literal
 
 if TYPE_CHECKING:
+    import torch as _torch
     from pygsti.baseobjs import Basis as _Basis
     from pygsti.evotypes import Evotype as _Evotype
     from pygsti.modelmembers.operations import LindbladErrorgen as _LindbladErrorgen
 
-class ComposedErrorgen(_LinearOperator):
+class ComposedErrorgen(_LinearOperator, _Torchable):
     """
     A composition (sum!) of several Lindbladian exponent operators.
 
@@ -217,6 +221,26 @@ class ComposedErrorgen(_LinearOperator):
             return Ltermdict, basis
         else:
             return Ltermdict
+
+    def stateless_data(self, real_dtype: _torch.dtype, device: _torch.Device):
+        """
+        Returns one `(type(factor), factor.stateless_data(...), inds)` per factor, where `inds`
+        are the factor's local parameter indices. Every factor must itself be `Torchable`.
+        """
+        summands = []
+        for i, (eg, inds) in enumerate(zip(self.factors, self._submember_rpindices)):
+            eg_sd = _child_stateless_data(eg, real_dtype, device, f"summand {i}")
+            summands.append((type(eg), eg_sd, _slct.to_array(inds)))
+        return tuple(summands)
+
+    @staticmethod
+    def torch_base(sd, t_param: _torch.Tensor) -> _torch.Tensor:
+        """Differentiable error generator matrix = sum of the factors' `torch_base` outputs."""
+        mats = [ftype.torch_base(fsd, t_param[inds]) for (ftype, fsd, inds) in sd]
+        total = mats[0]
+        for m in mats[1:]:
+            total = total + m
+        return total
 
     def coefficient_labels(self, label_type='global'):
         """

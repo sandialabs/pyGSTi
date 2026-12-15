@@ -18,7 +18,7 @@ See also: pyGSTi/modelmembers/torchable.py.
 
 from __future__ import annotations
 from typing import Tuple, Optional, Dict, Any, Type, TYPE_CHECKING
-from pygsti.modelmembers.torchable import Torchable
+from pygsti.modelmembers.torchable import Torchable, child_stateless_data
 from pygsti.forwardsims.forwardsim import ForwardSimulator
 from pygsti.forwardsims.torchfwdsim_plan import TorchEvalPlan, MemberColumns, member_columns
 
@@ -91,6 +91,14 @@ class StatelessModelCircuitStore:
         from pygsti.modelmembers.instruments.instrument import Instrument as _Instrument
         from pygsti.modelmembers.instruments.tpinstrument import TPInstrument as _TPInstrument
 
+        from pygsti.models.explicitmodel import ExplicitOpModel as _ExplicitOpModel
+        if not isinstance(model, _ExplicitOpModel):
+            raise TypeError(
+                f"TorchForwardSimulator only supports ExplicitOpModel, and this model is a {type(model).__name__}. "
+                "An implicit model assembles each circuit layer's operation from building blocks on demand, "
+                "which this simulator does not do. Use another simulator, or build an ExplicitOpModel that "
+                "holds one operation for each circuit layer.")
+
         self.dtype = dtype
         self.device = device
         circuits = []
@@ -151,10 +159,7 @@ class StatelessModelCircuitStore:
         #   is the same convention model.py itself uses to build these labels (e.g. when expanding
         #   instrument layers in a circuit), so this can't drift out of sync with it.
         for lbl, obj in model._iter_parameterized_objs():
-            assert isinstance(obj, Torchable), \
-                f"TorchForwardSimulator requires every parameterized model member to be Torchable; " \
-                f"{lbl} is a {type(obj)}, which isn't."
-            sld = obj.stateless_data(dtype, device)
+            sld = child_stateless_data(obj, dtype, device, f"member {lbl}")
             param_data = (lbl, type(obj), sld)
             self.param_metadata.append(param_data)
             if isinstance(obj, (_Instrument, _TPInstrument)):

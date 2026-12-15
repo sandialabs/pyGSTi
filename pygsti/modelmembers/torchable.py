@@ -13,7 +13,7 @@ the PyTorch-backed forward simulator in pyGSTi/forwardsims/torchfwdsim.py.
 
 
 from __future__ import annotations
-from typing import Tuple, TYPE_CHECKING, Optional, Any
+from typing import Tuple, TYPE_CHECKING, Optional, Any, Sequence
 
 if TYPE_CHECKING:
     import torch as _torch
@@ -22,6 +22,60 @@ import numpy as _np
 from pygsti.tools._static_tls import import_torch as _import_torch
 from pygsti.modelmembers.modelmember import ModelMember
 from pygsti.tools import slicetools as _slct
+
+
+class NotTorchableError(TypeError):
+    """
+    Raised when a model member cannot be evaluated on the dense torch path.
+
+    Parameters
+    ----------
+    reason : str
+        What is wrong with the member at the end of `path`, as a sentence.
+
+    path : sequence of str, optional
+        Descriptions of the members leading to the one at fault, outermost first.
+    """
+
+    def __init__(self, reason: str, path: Sequence[str] = ()):
+        self.reason = reason
+        self.path = tuple(path)
+        location = " > ".join(self.path)
+        super().__init__(f"TorchForwardSimulator cannot simulate this model. {location}: {reason}")
+
+    def inside(self, parent: str) -> NotTorchableError:
+        """The same error, located one level further out, inside the member described by `parent`."""
+        return NotTorchableError(self.reason, (parent,) + self.path)
+
+
+def child_stateless_data(child: Any, real_dtype: _torch.dtype, device: _torch.Device, role: str) -> Tuple[Any, ...]:
+    """
+    `child.stateless_data(real_dtype, device)`, or a :class:`NotTorchableError` that says where
+    in the model the problem is.
+
+    Every `Torchable` that holds other members, and `TorchForwardSimulator` itself, descends
+    through this function, so an error names the whole path from a model member's label down to
+    the member that has no torch path.
+
+    Parameters
+    ----------
+    child : ModelMember
+        The member to descend into.
+
+    real_dtype, device
+        Passed to `child.stateless_data`.
+
+    role : str
+        What `child` is to its holder, e.g. `"factor 2"` or `"error map"`.
+    """
+    description = f"{role} ({type(child).__name__})"
+    if not isinstance(child, Torchable):
+        raise NotTorchableError(f"{type(child).__name__} is not Torchable, so it has no PyTorch implementation.",
+                                (description,))
+    try:
+        return child.stateless_data(real_dtype, device)
+    except NotTorchableError as e:
+        raise e.inside(description) from None
 
 
 class Torchable(ModelMember):
@@ -56,10 +110,12 @@ class Torchable(ModelMember):
 
 class StaticTorchable(Torchable):
     """
-    Mixin for static (non-parameterized) operations on the dense torch path.
+    Mixin for static (non-parameterized) operations and states on the dense torch path.
 
-    A static op contributes a constant dense superoperator and has no free parameters, so its
-    `torch_base` simply returns the baked-in matrix and ignores the (empty) parameter slice.
+    A static member contributes a constant and has no free parameters, so its `torch_base` simply
+    returns the baked-in array and ignores the (empty) parameter slice. That array is whatever
+    `to_dense('HilbertSchmidt')` returns: a superoperator matrix for an operation, a super-ket
+    vector for a state.
     """
 
     def stateless_data(self, real_dtype: _torch.dtype, device: _torch.Device) -> Tuple[_torch.Tensor]:
@@ -88,12 +144,10 @@ class StackedMemberDictTorchable(Torchable):
     def stateless_data(self, real_dtype: _torch.dtype, device: _torch.Device) -> Tuple[Any, ...]:
         _torch = _import_torch()
         member_data = []
-        for (_, member), inds in zip(self.items(), self._submember_rpindices):
-            assert isinstance(member, Torchable), \
-                "Every %s member must be Torchable to use the Torch forward simulator; got %s" \
-                % (type(self).__name__, type(member).__name__)
+        for (key, member), inds in zip(self.items(), self._submember_rpindices):
             idx = _torch.as_tensor(_slct.to_array(inds), dtype=_torch.long, device=device)
-            member_data.append((type(member), member.stateless_data(real_dtype, device), idx))
+            member_sd = child_stateless_data(member, real_dtype, device, f"member {key!r}")
+            member_data.append((type(member), member_sd, idx))
         return (tuple(member_data),)
 
     @staticmethod

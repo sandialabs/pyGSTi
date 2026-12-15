@@ -21,6 +21,7 @@ from pygsti.tools._static_tls import import_torch as _import_torch
 from pygsti.modelmembers import modelmember as _mm
 from pygsti.modelmembers.operations import DenseOperator as _DenseOperator
 from pygsti.modelmembers.torchable import Torchable as _Torchable
+from pygsti.modelmembers.torchable import child_stateless_data as _child_stateless_data
 from pygsti.tools import slicetools as _slct
 
 
@@ -153,12 +154,10 @@ class TPInstrumentOp(_DenseOperator, _Torchable):
         else:
             coeffs = tuple([float(-(nEls - 2))] + [-1.0] * (nEls - 1))
         member_data = []
-        for sub, inds, c in zip(self.submembers(), self._submember_rpindices, coeffs):
-            assert isinstance(sub, _Torchable), \
-                "Every TPInstrument param_op must be Torchable to use the Torch forward simulator; got %s" \
-                % type(sub).__name__
+        for i, (sub, inds, c) in enumerate(zip(self.submembers(), self._submember_rpindices, coeffs)):
+            sub_sd = _child_stateless_data(sub, real_dtype, device, f"parameter operation {i}")
             idx = _torch.as_tensor(_slct.to_array(inds), dtype=_torch.long, device=device)
-            member_data.append((type(sub), sub.stateless_data(real_dtype, device), idx, c))
+            member_data.append((type(sub), sub_sd, idx, c))
         return (tuple(member_data),)
 
     @staticmethod

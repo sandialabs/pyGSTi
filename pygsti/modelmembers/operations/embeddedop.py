@@ -26,6 +26,7 @@ from pygsti.tools.legacytools import TERM_SIM_DEPRECATION_MESSAGE as _TERM_SIM_D
 from pygsti.modelmembers.operations.linearop import LinearOperator as _LinearOperator
 from pygsti.modelmembers import modelmember as _modelmember
 from pygsti.modelmembers.torchable import Torchable as _Torchable
+from pygsti.modelmembers.torchable import child_stateless_data as _child_stateless_data
 from pygsti.baseobjs.statespace import StateSpace as _StateSpace
 from pygsti.baseobjs.errorgenlabel import GlobalElementaryErrorgenLabel as _GlobalElementaryErrorgenLabel, LocalElementaryErrorgenLabel as _LocalElementaryErrorgenLabel
 from pygsti.evotypes.evotype import Evotype as _Evotype
@@ -319,7 +320,8 @@ class EmbeddedOp(_LinearOperator, _Torchable):
         bg = _np.identity(self.state_space.dim)
         bg[rows, cols] = 0.0
         t_bg = _torch.from_numpy(bg).to(dtype=real_dtype, device=device)
-        return (type(self.embedded_op), self.embedded_op.stateless_data(real_dtype, device), t_bg, i, j, gi, gj)
+        embedded_sd = _child_stateless_data(self.embedded_op, real_dtype, device, "embedded operation")
+        return (type(self.embedded_op), embedded_sd, t_bg, i, j, gi, gj)
 
     @staticmethod
     def torch_base(sd: Tuple[Any, ...], t_param: _torch.Tensor) -> _torch.Tensor:

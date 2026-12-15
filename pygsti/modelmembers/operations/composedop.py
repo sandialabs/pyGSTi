@@ -26,6 +26,7 @@ from pygsti.modelmembers.operations.linearop import LinearOperator as _LinearOpe
 from pygsti.modelmembers.operations.experrorgenop import ExpErrorgenOp as _ExpErrorgenOp
 from pygsti.modelmembers import modelmember as _modelmember, term as _term
 from pygsti.modelmembers.torchable import Torchable as _Torchable
+from pygsti.modelmembers.torchable import child_stateless_data as _child_stateless_data
 from pygsti.evotypes import Evotype as _Evotype
 from pygsti.baseobjs import statespace as _statespace
 from pygsti.baseobjs import _compatibility as _compat
@@ -311,9 +312,9 @@ class ComposedOp(_LinearOperator, _Torchable):
         static ideal/target prefactor, which is handled by `StaticTorchable`.
         """
         factors = []
-        for op, inds in zip(self.factorops, self._submember_rpindices):
-            sld = (type(op), op.stateless_data(real_dtype, device), _slct.to_array(inds))
-            factors.append(sld)
+        for i, (op, inds) in enumerate(zip(self.factorops, self._submember_rpindices)):
+            op_sd = _child_stateless_data(op, real_dtype, device, f"factor {i}")
+            factors.append((type(op), op_sd, _slct.to_array(inds)))
         return tuple(factors)
 
     @staticmethod

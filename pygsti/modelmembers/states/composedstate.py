@@ -25,6 +25,7 @@ from pygsti.modelmembers import term as _term
 from pygsti.modelmembers.errorgencontainer import ErrorMapContainer as _ErrorMapContainer
 from pygsti.baseobjs import _compatibility as _compat
 from pygsti.modelmembers.torchable import Torchable as _Torchable
+from pygsti.modelmembers.torchable import child_stateless_data as _child_stateless_data
 from pygsti import SpaceT
 
 
@@ -165,7 +166,7 @@ class ComposedState(_State, _Torchable):
         _torch = _import_torch()
         superket_np  = _np.ascontiguousarray(self.state_vec.to_dense('HilbertSchmidt').ravel())
         superket     = _torch.from_numpy(superket_np).to(dtype=real_dtype, device=device)
-        error_map_sd = self.error_map.stateless_data(real_dtype, device)
+        error_map_sd = _child_stateless_data(self.error_map, real_dtype, device, "error map")
         return (superket, type(self.error_map), error_map_sd)
 
     @staticmethod

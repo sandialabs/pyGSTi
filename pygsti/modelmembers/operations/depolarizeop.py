@@ -10,6 +10,10 @@ The DepolarizeOp class and supporting functionality.
 # http://www.apache.org/licenses/LICENSE-2.0 or in the LICENSE file in the root pyGSTi directory.
 #***************************************************************************************************
 
+from __future__ import annotations
+
+from typing import Tuple, TYPE_CHECKING
+
 import numpy as _np
 
 from pygsti.tools.legacytools import deprecate as _deprecate
@@ -17,6 +21,10 @@ from pygsti.tools.legacytools import TERM_SIM_DEPRECATION_MESSAGE as _TERM_SIM_D
 from pygsti.modelmembers.operations.stochasticop import StochasticNoiseOp as _StochasticNoiseOp
 from pygsti.baseobjs import statespace as _statespace
 from pygsti.baseobjs.basis import Basis as _Basis
+from pygsti.tools._static_tls import import_torch as _import_torch
+
+if TYPE_CHECKING:
+    import torch as _torch
 
 
 class DepolarizeOp(_StochasticNoiseOp):
@@ -72,6 +80,28 @@ class DepolarizeOp(_StochasticNoiseOp):
 
     def _params_to_rates(self, params):
         return _np.array([params[0]**2] * (self.basis.size - 1), 'd')
+
+    def stateless_data(self, real_dtype: _torch.dtype, device: _torch.Device) -> Tuple[_torch.Tensor, _torch.Tensor]:
+        """
+        Returns `(constant, linear)`: the superoperator at zero error rate, and the sum of every
+        rate's contribution, so that the operation's superoperator is `constant + rate * linear`
+        where `rate` is the common value of all the stochastic rates.
+        """
+        _torch = _import_torch()
+        constant, linear_terms = self._torch_superops()
+        linear = _np.zeros_like(constant)
+        for term in linear_terms:  # summed one at a time: the stack would hold dim**2 - 1 superoperators
+            linear += term
+        t_constant = _torch.from_numpy(constant).to(dtype=real_dtype, device=device)
+        t_linear = _torch.from_numpy(linear).to(dtype=real_dtype, device=device)
+        return (t_constant, t_linear)
+
+    @staticmethod
+    def torch_base(sd: Tuple[_torch.Tensor, _torch.Tensor], t_param: _torch.Tensor) -> _torch.Tensor:
+        """Differentiable superoperator from the parameter tensor; the common rate is the parameter squared."""
+        t_constant, t_linear = sd
+        t_rate = t_param[0] ** 2
+        return t_constant + t_rate * t_linear
 
     def _get_rate_poly_dicts(self):
         """ Return a list of dicts, one per rate, expressing the

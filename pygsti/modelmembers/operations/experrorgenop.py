@@ -30,6 +30,7 @@ from pygsti.modelmembers.operations.embeddederrorgen import EmbeddedErrorgen as 
 from pygsti.modelmembers import modelmember as _modelmember, term as _term
 from pygsti.modelmembers.errorgencontainer import ErrorGeneratorContainer as _ErrorGeneratorContainer
 from pygsti.modelmembers.torchable import Torchable as _Torchable
+from pygsti.modelmembers.torchable import child_stateless_data as _child_stateless_data
 from pygsti.baseobjs.polynomial import Polynomial as _Polynomial
 from pygsti.baseobjs import _compatibility as _compat
 from pygsti.tools import optools as _ot
@@ -219,8 +220,8 @@ class ExpErrorgenOp(_LinearOperator, _Torchable, _ErrorGeneratorContainer):
         return superop
 
     def stateless_data(self, real_dtype: _torch.dtype, device: _torch.Device):
-        assert isinstance(self.errorgen, _Torchable)
-        return (type(self.errorgen), self.errorgen.stateless_data(real_dtype, device))
+        errorgen_sd = _child_stateless_data(self.errorgen, real_dtype, device, "error generator")
+        return (type(self.errorgen), errorgen_sd)
 
     @staticmethod
     def torch_base(sd, t_param):
