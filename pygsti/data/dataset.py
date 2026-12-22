@@ -2444,24 +2444,23 @@ class DataSet(_MongoSerializable):
                     dsDict[last_t].add_raw_series_data(opStr, ols, times, repCnts)
 
             else:
-                count_dict = {ol: 0 for ol in self.olIndex.keys()}
-
-                for oli, t, rep in zip(dsRow.oli, dsRow.time, reps):
-                    ol = self.ol[oli]  # index -> outcome label
-                    if t == last_t:
-                        count_dict[ol] += rep
-                    else:
-                        ols = [k for k in count_dict.keys() if count_dict[k] > 0]
-                        repCnts = [count_dict[k] for k in ols]
-                        times = [aggregate_to_time] * len(repCnts)
-                        dsDict[last_t].add_raw_series_data(opStr, ols, times, repCnts)
-                        times = [t]; ols = [ol]; repCnts = [rep]
-                        last_t = t
-                if len(times) > 0:
+                def add_aggregated_counts(t, count_dict):
                     ols = [k for k in count_dict.keys() if count_dict[k] > 0]
                     repCnts = [count_dict[k] for k in ols]
                     times = [aggregate_to_time] * len(repCnts)
-                    dsDict[last_t].add_raw_series_data(opStr, ols, times, repCnts)
+                    dsDict[t].add_raw_series_data(opStr, ols, times, repCnts)
+
+                # tally the counts of each timestamp separately, starting a fresh tally at each new timestamp
+                count_dict = {ol: 0 for ol in self.olIndex.keys()}
+                for oli, t, rep in zip(dsRow.oli, dsRow.time, reps):
+                    ol = self.ol[oli]  # index -> outcome label
+                    if t != last_t:
+                        add_aggregated_counts(last_t, count_dict)
+                        count_dict = {ol: 0 for ol in self.olIndex.keys()}
+                        last_t = t
+                    count_dict[ol] += rep
+                if len(dsRow.time) > 0:
+                    add_aggregated_counts(last_t, count_dict)
 
         for ds in dsDict.values():
             ds.done_adding_data()

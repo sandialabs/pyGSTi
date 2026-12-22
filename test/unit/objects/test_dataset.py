@@ -137,6 +137,40 @@ class DataSetTester(BaseCase):
         
 
 
+class DataSetSplitByTimeTester(BaseCase):
+    def setUp(self):
+        self.c = Circuit('Gxpi2:0', line_labels=(0,))
+        self.ds = DataSet(outcome_labels=['0', '1'])
+        self.ds.add_series_data(self.c, [{'0': 10, '1': 0}, {'0': 0, '1': 7}, {'0': 3, '1': 4}], [0.0, 1.0, 2.0])
+        self.ds.done_adding_data()
+
+    def counts(self, ds):
+        return {k[0]: v for k, v in ds[self.c].counts.items() if v > 0}
+
+    def test_split_by_time_keeps_timestamps(self):
+        split = self.ds.split_by_time()
+        self.assertEqual(list(split.keys()), [0.0, 1.0, 2.0])
+        self.assertEqual([self.counts(d) for d in split.values()], [{'0': 10}, {'1': 7}, {'0': 3, '1': 4}])
+
+    def test_split_by_time_aggregate_to_time_counts_each_timestamp_separately(self):
+        # used to carry counts over from earlier timestamps and drop the first entry at each new one
+        split = self.ds.split_by_time(aggregate_to_time=0.0)
+        self.assertEqual(list(split.keys()), [0.0, 1.0, 2.0])
+        self.assertEqual([self.counts(d) for d in split.values()], [{'0': 10}, {'1': 7}, {'0': 3, '1': 4}])
+        for d in split.values():
+            self.assertTrue(np.all(d[self.c].time == 0.0))
+
+    def test_split_by_time_aggregate_to_time_single_timestamp(self):
+        # used to raise UnboundLocalError when every count shares one timestamp
+        ds = DataSet(outcome_labels=['0', '1'])
+        ds.add_count_dict(self.c, {'0': 5, '1': 6})
+        ds.done_adding_data()
+        split = ds.split_by_time(aggregate_to_time=3.0)
+        self.assertEqual(list(split.keys()), [0.0])
+        self.assertEqual(self.counts(split[0.0]), {'0': 5, '1': 6})
+        self.assertTrue(np.all(split[0.0][self.c].time == 3.0))
+
+
 class DefaultDataSetInstance(object):
     def setUp(self):
         super(DefaultDataSetInstance, self).setUp()
