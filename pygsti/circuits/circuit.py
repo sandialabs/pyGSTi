@@ -430,12 +430,14 @@ class Circuit(object):
         """
         from pygsti.circuits.circuitparser import CircuitParser as _CircuitParser
         layer_labels_objs = None  # layer_labels elements as Label objects (only if needed)
+        parsed_str_info = None  # (line labels, occurrence, compilable indices) found in a parsed string rep
         if isinstance(layer_labels, str):
             if stringrep is None:  # then take the given string as the initial string rep
                 stringrep = layer_labels
                 check = False  # no need to check whether this matches since we're parsing it now (below)
             cparser = _CircuitParser(); cparser.lookup = None
             layer_labels, chk_labels, chk_occurrence, chk_compilable_inds = cparser.parse(layer_labels)
+            parsed_str_info = (chk_labels, chk_occurrence, chk_compilable_inds)
             if chk_labels is not None:
                 if line_labels == 'auto':
                     line_labels = chk_labels
@@ -469,6 +471,7 @@ class Circuit(object):
             cparser = _CircuitParser()
             cparser.lookup = None  # lookup - functionality removed as it wasn't used
             chk, chk_labels, chk_occurrence, chk_compilable_inds = cparser.parse(stringrep)  # tuple of Labels
+            parsed_str_info = (chk_labels, chk_occurrence, chk_compilable_inds)
             if expand_subcircuits and chk is not None:
                 chk = tuple(_itertools.chain(*[x.expand_subcircuits() for x in map(_Label, chk)]))
 
@@ -587,6 +590,22 @@ class Circuit(object):
             compilable_layer_indices_tup = tuple(compilable_layer_indices)
         else:
             compilable_layer_indices_tup = ()
+
+        # A string rep that was parsed above is only kept as this circuit's `.str` if parsing it alone
+        # gives back the same line labels, occurrence id and compilable layers. When any of these came
+        # from the `line_labels`, `num_lines`, `occurrence` or `compilable_layer_indices` arguments
+        # instead, drop it so `.str` is regenerated from the circuit and keeps that information.
+        if stringrep is not None and parsed_str_info is not None:
+            str_lines, str_occurrence, str_compilable = parsed_str_info
+            if str_lines is None:  # the string has no "@(...)" suffix; parsing infers the line labels
+                if layer_labels_objs is None:
+                    layer_labels_objs = tuple(map(_Label, layer_labels))
+                str_explicit_lbls = _accumulate_explicit_sslbls(layer_labels_objs)
+                str_lines = tuple(sorted(str_explicit_lbls)) if len(str_explicit_lbls) > 0 else ('*',)
+            str_compilable = tuple(str_compilable) if str_compilable is not None else ()
+            if (tuple(str_lines) != my_line_labels or str_occurrence != occurrence
+               or str_compilable != compilable_layer_indices_tup):
+                stringrep = None
 
         #Set *all* class attributes (separated so can call bare_init separately for fast internal creation)
         self._bare_init(labels, my_line_labels, editable, name, stringrep,
