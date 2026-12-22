@@ -73,6 +73,33 @@ class LogLTester(LikelihoodFunctionsBase):
         twoDelta2 = lfn.two_delta_logl_term(n=100, p=0.5, f=0.6, min_prob_clip=1e-6, poisson_picture=False)
         # TODO assert correctness
 
+    def test_two_delta_logl_non_poisson_picture(self):
+        # two_delta_logl used to pass `radius` to the non-Poisson-picture objective, which raised TypeError
+        expected = 2 * (lfn.logl_max(self.model, self.ds, self.circuits, poisson_picture=False)
+                        - lfn.logl(self.model, self.ds, self.circuits, poisson_picture=False))
+        twoDelta = lfn.two_delta_logl(self.model, self.ds, self.circuits, poisson_picture=False)
+        self.assertAlmostEqual(twoDelta, expected, places=6)
+
+    def test_two_delta_logl_per_circuit_non_poisson_picture(self):
+        expected = 2 * (lfn.logl_max_per_circuit(self.model, self.ds, self.circuits, poisson_picture=False)
+                        - lfn.logl_per_circuit(self.model, self.ds, self.circuits, poisson_picture=False))
+        twoDelta = lfn.two_delta_logl_per_circuit(self.model, self.ds, self.circuits, poisson_picture=False)
+        _np.testing.assert_allclose(twoDelta, expected, rtol=1e-10, atol=1e-8)
+
+    def test_logl_approximate_hessian_non_poisson_picture(self):
+        hL = lfn.logl_approximate_hessian(self.model, self.ds, self.circuits, poisson_picture=False)
+        self.assertEqual(hL.shape, (self.model.num_params, self.model.num_params))
+
+    def test_two_delta_logl_per_circuit_dof_with_all_circuits(self):
+        # circuits=None (all of the dataset) used to fail on len(None) when dof_calc_method was given
+        twoDelta, nsigma, pvalue = lfn.two_delta_logl_per_circuit(self.model, self.ds, None, dof_calc_method='all')
+        all_circuits = list(self.ds.keys())
+        twoDelta_expl, nsigma_expl, pvalue_expl = lfn.two_delta_logl_per_circuit(
+            self.model, self.ds, all_circuits, dof_calc_method='all')
+        self.assertEqual(len(twoDelta), len(all_circuits))
+        _np.testing.assert_allclose(nsigma, nsigma_expl)
+        _np.testing.assert_allclose(pvalue, pvalue_expl)
+
     def test_no_gatestrings(self):
         # TODO what edge case does this cover?
         model = std.target_model()

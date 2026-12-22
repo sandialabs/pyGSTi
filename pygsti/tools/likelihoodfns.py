@@ -506,9 +506,10 @@ def logl_approximate_hessian(model, dataset, circuits=None,
     """
     from ..objectivefns import objectivefns as _objfns
     obj_cls = _objfns.PoissonPicDeltaLogLFunction if poisson_picture else _objfns.DeltaLogLFunction
+    regularization = {'min_prob_clip': min_prob_clip, 'radius': radius} if poisson_picture \
+        else {'min_prob_clip': min_prob_clip}  # non-poisson-pic logl has no radius
     obj = _objfns._objfn(obj_cls, model, dataset, circuits,
-                         {'min_prob_clip': min_prob_clip,
-                          'radius': radius},
+                         regularization,
                          {'prob_clip_interval': prob_clip_interval},
                          op_label_aliases, comm, mem_limit, ('approximate_hessian',), (), mdc_store, verbosity)
     hessian = obj.approximate_hessian()  # Note: hessian is only assembled on root processor
@@ -762,9 +763,10 @@ def two_delta_logl(model, dataset, circuits=None,
     """
     from ..objectivefns import objectivefns as _objfns
     obj_cls = _objfns.PoissonPicDeltaLogLFunction if poisson_picture else _objfns.DeltaLogLFunction
+    regularization = {'min_prob_clip': min_prob_clip, 'radius': radius} if poisson_picture \
+        else {'min_prob_clip': min_prob_clip}  # non-poisson-pic logl has no radius
     obj = _objfns._objfn(obj_cls, model, dataset, circuits,
-                         {'min_prob_clip': min_prob_clip,
-                          'radius': radius},
+                         regularization,
                          {'prob_clip_interval': prob_clip_interval},
                          op_label_aliases, comm, None, ('terms',), (), mdc_store)
 
@@ -879,9 +881,10 @@ def two_delta_logl_per_circuit(model, dataset, circuits=None,
     """
     from ..objectivefns import objectivefns as _objfns
     obj_cls = _objfns.PoissonPicDeltaLogLFunction if poisson_picture else _objfns.DeltaLogLFunction
+    regularization = {'min_prob_clip': min_prob_clip, 'radius': radius} if poisson_picture \
+        else {'min_prob_clip': min_prob_clip}  # non-poisson-pic logl has no radius
     obj = _objfns._objfn(obj_cls, model, dataset, circuits,
-                         {'min_prob_clip': min_prob_clip,
-                          'radius': radius}, {'prob_clip_interval': prob_clip_interval},
+                         regularization, {'prob_clip_interval': prob_clip_interval},
                          op_label_aliases, comm, None, ('percircuit',), (), mdc_store)
 
     if wildcard:
@@ -903,7 +906,8 @@ def two_delta_logl_per_circuit(model, dataset, circuits=None,
     ds_dof = dataset.degrees_of_freedom(ds_strs)
     k = max(ds_dof - mdl_dof, 1)
     # HACK - just take a single average #dof per circuit to use as chi_k distribution!
-    k = int(_np.ceil(k / (1.0 * len(circuits))))
+    # (count the circuits actually evaluated, since `circuits` may be None, meaning all of `dataset`)
+    k = int(_np.ceil(k / (1.0 * len(two_dlogl_percircuit))))
 
     nsigma = (two_dlogl_percircuit - k) / _np.sqrt(2 * k)
     pvalue = _np.array([1.0 - _stats.chi2.cdf(x, k) for x in two_dlogl_percircuit], 'd')
