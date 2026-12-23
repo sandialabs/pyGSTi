@@ -165,3 +165,45 @@ class CircuitStrRoundtripTester(BaseCase):
             import pygsti.circuits.circuitparser.fastcircuitparser  # noqa: F401
         except ImportError:
             self.skipTest(reason)
+
+
+class StringWithKeywordMetadataTester(BaseCase):
+    # A circuit built from a string *plus* `line_labels`, `num_lines`, `occurrence` or
+    # `compilable_layer_indices` used to cache the input string as its `.str`, so the
+    # string rep (and everything written from it, e.g. circuit lists and experiment
+    # designs saved to disk) lost the information given by those arguments.
+
+    def assert_str_roundtrips(self, c):
+        self.assertEqual(Circuit(c.str), c)
+
+    def test_explicit_line_labels_kept_in_str(self):
+        c = Circuit('Gx:0Gy:0', line_labels=(0, 1))
+        self.assertEqual(c.str, 'Gx:0Gy:0@(0,1)')
+        self.assert_str_roundtrips(c)
+
+    def test_permuted_line_labels_kept_in_str(self):
+        c = Circuit('Gx:0Gy:0', line_labels=(1, 0))
+        self.assertEqual(c.str, 'Gx:0Gy:0@(1,0)')
+        self.assert_str_roundtrips(c)
+
+    def test_num_lines_kept_in_str(self):
+        c = Circuit('Gx:0', num_lines=2)
+        self.assertEqual(c.line_labels, (0, 1))
+        self.assert_str_roundtrips(c)
+
+    def test_occurrence_kept_in_str(self):
+        c = Circuit('Gx:0', line_labels=(0,), occurrence=2)
+        self.assertEqual(c.str, 'Gx:0@(0)@2')
+        self.assert_str_roundtrips(c)
+
+    def test_compilable_layer_indices_kept_in_str(self):
+        c = Circuit('Gx:0Gy:0', compilable_layer_indices=(0,))
+        self.assertEqual(c.str, 'Gx:0~Gy:0@(0)')
+        self.assert_str_roundtrips(c)
+
+    def test_consistent_string_rep_is_kept_verbatim(self):
+        # when the arguments agree with what the string says, the input string is kept as-is
+        self.assertEqual(Circuit('Gx:0Gy:0', line_labels=(0,)).str, 'Gx:0Gy:0')
+        self.assertEqual(Circuit('Gx:0Gy:0@(0,1)', line_labels=(0, 1)).str, 'Gx:0Gy:0@(0,1)')
+        self.assertEqual(Circuit('(Gx)^2').str, '(Gx)^2')
+        self.assertEqual(Circuit('Gx:0@(0)@1', occurrence=1).str, 'Gx:0@(0)@1')
